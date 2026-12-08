@@ -47,9 +47,26 @@ async def web_search(query: str, ctx: Context) -> str:
         except ToolError:
             pass  # free Google-search quota runs out fast: fall back to DuckDuckGo
     try:
-        return await duckduckgo(query)
+        snippets = await duckduckgo(query)
     except (ToolError, httpx.HTTPError):
-        return await bing(query)
+        snippets = await bing(query)
+    return snippets + await read_top(snippets, query)
+
+
+async def read_top(snippets: str, query: str, limit: int = 1500) -> str:
+    """Snippets rarely hold the number itself: read the first result page and keep the lines that matter."""
+    urls = re.findall(r"\((https?://[^)\s]+)\)", snippets)
+    words = [w for w in re.findall(r"\w{4,}", query.lower())]
+    for url in urls[:2]:
+        try:
+            text = await fetch_page(url)
+        except Exception:
+            continue
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        keep = [ln for ln in lines if any(w[:5] in ln.lower() for w in words) and re.search(r"\d", ln)][:15]
+        if keep:
+            return f"\n\nЗі сторінки {url}:\n" + "\n".join(keep)[:limit]
+    return ""
 
 
 async def bing(query: str) -> str:

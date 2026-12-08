@@ -302,6 +302,18 @@ async def find_player(p):
     return best, best_frames
 
 
+def describe(vids: list[dict], saw_ad: bool, secs: float) -> str:
+    import math
+
+    lens = [v["d"] for v in vids if v["p"] and isinstance(v["d"], (int, float)) and not math.isnan(v["d"])]
+    length = ""
+    if lens:
+        d = max(lens)
+        length = ", пряма трансляція" if math.isinf(d) else f", відео {int(d // 3600)} год {int(d % 3600 // 60)} хв"
+    ad = f", реклама забрала {int(secs)} с" if saw_ad else ""
+    return f"{length}{ad}"
+
+
 def film_playing(vids: list[dict]) -> bool:
     """A film, not a pre-roll ad: ads are short clips, films are long or live streams."""
     import math
@@ -350,12 +362,13 @@ async def play_fullscreen(p, settle: float = 2.0, wait_ads: float = 45.0) -> str
     vw = await p.evaluate("[innerWidth, innerHeight]")
     cx, cy = vw[0] / 2, vw[1] / 2
     clicks, saw_ad = 0, False
-    deadline = asyncio.get_running_loop().time() + wait_ads
+    t_start = asyncio.get_running_loop().time()
+    deadline = t_start + wait_ads
     last_action = 0.0
     while asyncio.get_running_loop().time() < deadline:
         vids = await _videos(frames)
         if film_playing(vids):
-            return "грає на весь екран" + (" (рекламу пропустив)" if saw_ad else "")
+            return "грає на весь екран" + describe(vids, saw_ad, asyncio.get_running_loop().time() - t_start)
         ad_playing = any(v["p"] for v in vids)
         saw_ad = saw_ad or ad_playing
         if await _click_skip(frames):

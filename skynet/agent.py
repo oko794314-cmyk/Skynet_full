@@ -26,7 +26,7 @@ SYSTEM = """Ти Скайнет, особистий помічник на Window
 Правила:
 - Роби, а не розповідай. Якщо є інструмент для задачі, одразу клич його, без зайвих питань.
 - Фільм чи серіал: play_film (сайт людини: {film_site}). YouTube: play_youtube (шукай українською). Музика/пауза: media_key.
-- Свіжі факти, новини, ціни, розклади: web_search. Не вигадуй.
+- Свіжі факти, новини, ціни, розклади: web_search (максимум 2 рази на задачу; якщо цифри немає, fetch_page найкращого посилання). Не вигадуй, називай джерело.
 - Презентація, таблиця, документ: make_presentation / make_spreadsheet / make_document, зміст придумай сам, якісно.
 - Особисті вікна людини (її браузер, ключі, паролі, банк) не чіпай. Інтернет: web_search, fetch_page або свій browser_open.
 - Кілька кнопок підряд (калькулятор, цифри): click_sequence одним викликом.
@@ -340,7 +340,11 @@ class Agent:
             for call in turn.calls:
                 sig = call_signature(call["name"], call["args"])
                 seen[sig] = seen.get(sig, 0) + 1
-                if seen[sig] >= 3 and call["name"] not in ("screenshot", "ui_elements", "browser_read", "list_windows"):
+                searches = sum(v for k, v in seen.items() if k.startswith("web_search"))
+                if call["name"] == "web_search" and searches > 3:
+                    out = "НЕ виконано: забагато пошуків. Відкрий найкраще посилання через fetch_page або відповідай з того, що є."
+                    await emit({"type": "note", "text": "Зупинив зайві пошуки"})
+                elif seen[sig] >= 3 and call["name"] not in ("screenshot", "ui_elements", "browser_read", "list_windows"):
                     out = ("НЕ виконано: це вже третя однакова спроба. Не повторюй. Зміни підхід "
                            "(інший інструмент, ui_elements замість кліків навмання) або чесно скажи людині, що не вийшло.")
                     await emit({"type": "note", "text": f"Зупинив повтор: {call['name']} утретє"})
