@@ -68,29 +68,39 @@ def match(text: str, items: list[dict[str, Any]] | None = None) -> dict[str, Any
 
 # ---- Quick commands without a model -----------------------------------------
 
-def quick(text: str) -> tuple[str, dict[str, Any]] | None:
-    """A plain command that needs no thinking: (tool, args) or None."""
+SPLIT = re.compile(r"\s*(?:,|;|\bі\b|\bй\b|\bта\b|\bа також\b|\bі ще\b)\s*")
+MINIMIZE_ALL = {"згорни все", "згорни всі вікна", "згорни вікна", "згорни всі вкладки", "покажи робочий стіл",
+                "сховай всі вікна", "сховай все", "робочий стіл"}
+RESTORE_ALL = {"поверни вікна", "розгорни все", "розгорни всі вікна", "поверни всі вікна"}
+
+
+def quick(text: str) -> list[tuple[str, dict[str, Any]]] | None:
+    """A plain command that needs no thinking: a list of (tool, args), or None."""
     t = clean(text)
     m = re.fullmatch(r"(?:постав |зроби |встанови )?(?:гучність|звук)(?: на)? (\d{1,3})(?: ?%| відсотків)?", t)
     if m:
-        return "set_volume", {"percent": int(m.group(1))}
+        return [("set_volume", {"percent": int(m.group(1))})]
     if t in ("пауза", "стоп музика", "продовж", "грай", "play", "pause"):
-        return "media_key", {"action": "play_pause"}
+        return [("media_key", {"action": "play_pause"})]
     if t in ("наступний трек", "наступна пісня", "далі трек", "next"):
-        return "media_key", {"action": "next"}
+        return [("media_key", {"action": "next"})]
     if t in ("попередній трек", "попередня пісня"):
-        return "media_key", {"action": "previous"}
+        return [("media_key", {"action": "previous"})]
     if t in ("вимкни звук", "без звуку", "mute"):
-        return "media_key", {"action": "mute"}
+        return [("media_key", {"action": "mute"})]
     if t in ("вийди з повного екрана", "вийди з повноекранного", "згорни відео"):
-        return "exit_fullscreen", {}
-    m = re.fullmatch(r"(?:відкрий|запусти) (?:програму )?(.{2,40})", t)
+        return [("exit_fullscreen", {})]
+    if t in MINIMIZE_ALL:
+        return [("window", {"action": "minimize_all"})]
+    if t in RESTORE_ALL:
+        return [("window", {"action": "restore_all"})]
+    m = re.fullmatch(r"(?:відкрий|запусти|відкрити|запустити) (?:програми |програму )?(.{2,120})", t)
     if m:
         from .tools.pc import find_app
 
-        name = m.group(1)
-        if find_app(name):
-            return "open_app", {"name": name}
+        names = [n for n in SPLIT.split(m.group(1)) if n]
+        if names and len(names) <= 6 and all(find_app(n) for n in names):
+            return [("open_app", {"name": n}) for n in names]
     return None
 
 

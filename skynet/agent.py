@@ -15,7 +15,7 @@ from . import config, llm, memory, protocols
 from .tools import base
 
 # Importing the modules registers their tools.
-from .tools import browser, files, media, office, pc, web  # noqa: F401
+from .tools import browser, files, media, office, pc, web, windows  # noqa: F401
 
 Emit = Callable[[dict[str, Any]], Awaitable[None]]
 
@@ -28,6 +28,7 @@ SYSTEM = """Ти Скайнет, особистий помічник на Window
 - Фільм чи серіал: play_film (сайт людини: {film_site}). YouTube: play_youtube. Музика/пауза: media_key.
 - Свіжі факти, новини, ціни, розклади: web_search. Не вигадуй.
 - Презентація, таблиця, документ: make_presentation / make_spreadsheet / make_document, зміст придумай сам, якісно.
+- Програми й вікна: open_app (кілька програм: кілька викликів одразу), window (згорнути все, закрити, перейти), type_text (друк у програму; він сам чекає вікно), press_keys.
 - Невідомий сайт: browser_open, далі browser_click / browser_type за номерами елементів.
 - Якщо треба вибір людини (сеанси, варіанти), покажи короткий нумерований список і чекай відповіді.
 - Ніколи не плати, не відправляй повідомлень і нічого не видаляй сам: доведи до кроку оплати/відправки і скажи людині.
@@ -174,8 +175,10 @@ class Agent:
         q = protocols.quick(text)
         if q:
             await emit({"type": "route", "how": "швидка команда"})
-            out = await self.call_tool(q[0], q[1], ctx, emit, trusted=True)
-            out = str(out)[:200]
+            outs = []
+            for name, args in q:
+                outs.append(str(await self.call_tool(name, args, ctx, emit, trusted=True))[:200])
+            out = "; ".join(outs)
             await emit({"type": "text", "text": out[:1].upper() + out[1:]})
             return
 

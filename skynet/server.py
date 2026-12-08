@@ -17,6 +17,14 @@ LAB = Path(__file__).parent / "lab"
 ALLOWED_ORIGINS = ("http://127.0.0.1", "http://localhost")
 
 app = FastAPI(title="Skynet")
+
+
+@app.on_event("startup")
+async def warm_up() -> None:
+    # Build the list of programs in the background, so the first "відкрий …" is instant.
+    from .tools import pc
+
+    asyncio.get_running_loop().run_in_executor(None, pc.app_index)
 agent = Agent()
 sockets: set[WebSocket] = set()
 task: asyncio.Task | None = None

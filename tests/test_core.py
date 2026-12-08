@@ -179,9 +179,9 @@ def test_protocol_matching():
 
 
 def test_quick_commands():
-    assert protocols.quick("гучність 30") == ("set_volume", {"percent": 30})
-    assert protocols.quick("Скайнет, постав гучність на 45%") == ("set_volume", {"percent": 45})
-    assert protocols.quick("пауза") == ("media_key", {"action": "play_pause"})
+    assert protocols.quick("гучність 30") == [("set_volume", {"percent": 30})]
+    assert protocols.quick("Скайнет, постав гучність на 45%") == [("set_volume", {"percent": 45})]
+    assert protocols.quick("пауза") == [("media_key", {"action": "play_pause"})]
     assert protocols.quick("увімкни фільм дюна") is None
 
 
@@ -243,3 +243,26 @@ def test_server_rejects_foreign_origin():
     assert server.origin_ok("http://127.0.0.1:8777")
     assert not server.origin_ok("https://evil.example")
     assert not server.origin_ok("http://127.0.0.1.evil.com")
+
+
+def test_quick_many_apps_and_minimize(monkeypatch):
+    idx = {"калькулятор": "c", "google chrome": "g", "блокнот": "n", "telegram": "t"}
+    monkeypatch.setattr(pc, "app_index", lambda refresh=False: idx)
+    assert protocols.quick("запусти калькулятор, хром і блокнот") == [
+        ("open_app", {"name": "калькулятор"}), ("open_app", {"name": "хром"}), ("open_app", {"name": "блокнот"})]
+    # a task with typing is not a plain command: it goes to the model
+    assert protocols.quick("запусти блокнот і напиши в ньому привіт") is None
+    assert protocols.quick("згорни всі вкладки") == [("window", {"action": "minimize_all"})]
+    assert protocols.quick("Скайнет, покажи робочий стіл") == [("window", {"action": "minimize_all"})]
+
+
+def test_window_matching():
+    from skynet.tools import windows
+
+    wins = [(1, "Скайнет Лаб", "msedge.exe"), (2, "Без імені - Блокнот", "Notepad.exe"), (3, "Калькулятор", "CalculatorApp.exe"),
+            (4, "Нова вкладка - Google Chrome", "chrome.exe")]
+    assert windows.match_window("блокнот", wins)[0] == 2
+    assert windows.match_window("notepad", wins)[0] == 2
+    assert windows.match_window("калькулятор", wins)[0] == 3
+    assert windows.match_window("хром", wins)[0] == 4
+    assert windows.match_window("телеграм", wins) is None

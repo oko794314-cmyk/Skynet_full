@@ -104,11 +104,13 @@ def app_index(refresh: bool = False) -> dict[str, str]:
 
 def find_app(name: str, index: dict[str, str] | None = None) -> tuple[str, str] | None:
     """Best match for a spoken program name: (display name, target)."""
+    raw = norm(name)
     want = spoken_to_app(name)
     idx = index if index is not None else app_index()
     if not idx:
         return None
-    variants = {want, want.translate(_TRANSLIT)}
+    # the raw name first: Windows in Ukrainian calls Notepad «Блокнот»
+    variants = list(dict.fromkeys([raw, want, want.translate(_TRANSLIT), raw.translate(_TRANSLIT)]))
     for v in variants:
         if v in idx:
             return v, idx[v]
