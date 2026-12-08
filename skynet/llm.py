@@ -164,6 +164,8 @@ async def grounded_search(cfg: dict[str, Any], query: str) -> str:
     from google.genai import types
 
     c = client(cfg.get("gemini_key", ""))
+    # search needs a Gemini model even when the chat runs on Coarena
+    smodel = cfg["chat_model"] if not is_coarena(cfg["chat_model"]) else "gemini-flash-lite-latest"
 
     def conf(level):
         extra = {"thinking_config": types.ThinkingConfig(thinking_level=level)} if level else {}
@@ -173,9 +175,9 @@ async def grounded_search(cfg: dict[str, Any], query: str) -> str:
             **extra)
 
     r = None
-    for level in (cfg.get("chat_thinking") or None, None):
+    for level in ((cfg.get("chat_thinking") or None) if smodel == cfg["chat_model"] else "minimal", None):
         try:
-            r = await asyncio.wait_for(c.aio.models.generate_content(model=cfg["chat_model"], contents=query, config=conf(level)), 30)
+            r = await asyncio.wait_for(c.aio.models.generate_content(model=smodel, contents=query, config=conf(level)), 30)
             break
         except asyncio.TimeoutError:
             raise ToolError("пошук не відповів за 30 с") from None
@@ -203,3 +205,213 @@ async def list_models(key: str) -> list[str]:
         if "gemini" in name and "generateContent" in (m.supported_actions or []):
             out.append(name)
     return sorted(out)
+
+
+# ---- Coarena (OpenAI-compatible) ---------------------------------------------
+# A model named "coarena/<id>" goes to coarena.ai. The agent keeps its history as
+# Gemini Content objects; here it is turned into OpenAI messages and back, so both
+# providers can share one conversation and the agent loop stays the same.
+
+COARENA_URL = "https://coarena.ai/api/v1"
+COARENA_PREFIX = "coarena/"
+_coarena_models: dict[str, dict[str, Any]] = {}
+
+
+def is_coarena(model: str) -> bool:
+    return model.startswith(COARENA_PREFIX)
+
+
+def to_openai(system: str, history: list[Any]) -> list[dict[str, Any]]:
+    import json
+
+    msgs: list[dict[str, Any]] = [{"role": "system", "content": system}]
+    for c in history:
+        parts = getattr(c, "parts", None) or []
+        if getattr(c, "role", "") == "model":
+            text = "".join(p.text for p in parts if getattr(p, "text", None) and not getattr(p, "thought", False))
+            calls = [p.function_call for p in parts if getattr(p, "function_call", None)]
+            m: dict[str, Any] = {"role": "assistant", "content": text or None}
+            if calls:
+                m["tool_calls"] = [{"id": fc.id or f"call_{i}", "type": "function",
+                                    "function": {"name": fc.name, "arguments": json.dumps(dict(fc.args or {}), ensure_ascii=False)}}
+                                   for i, fc in enumerate(calls)]
+            msgs.append(m)
+            continue
+        responses = [p.function_response for p in parts if getattr(p, "function_response", None)]
+        if responses:
+            for i, fr in enumerate(responses):
+                msgs.append({"role": "tool", "tool_call_id": fr.id or f"call_{i}",
+                             "content": json.dumps(fr.response, ensure_ascii=False, default=str)})
+        else:
+            msgs.append({"role": "user", "content": "".join(getattr(p, "text", "") or "" for p in parts)})
+    return msgs
+
+
+def model_content(text: str, calls: list[dict[str, Any]]):
+    from google.genai import types
+
+    parts = [types.Part(text=text)] if text else []
+    parts += [types.Part(function_call=types.FunctionCall(id=c["id"], name=c["name"], args=c["args"])) for c in calls]
+    return types.Content(role="model", parts=parts)
+
+
+EFFORT_ORDER = {"minimal": ["minimal", "none", "low"], "low": ["low", "minimal", "none"],
+                "medium": ["medium", "low"], "high": ["high", "medium"]}
+
+
+def pick_effort(thinking: str | None, efforts: list[str]) -> str | None:
+    """Our thinking level → the closest reasoning_effort this model takes (or none at all)."""
+    if not thinking or not efforts:
+        return None
+    for e in EFFORT_ORDER.get(thinking, [thinking]):
+        if e in efforts:
+            return e
+    return None
+
+
+async def coarena_models(refresh: bool = False) -> dict[str, dict[str, Any]]:
+    """Public list (no key needed): id → info with capabilities and prices. Cached."""
+    global _coarena_models
+    if _coarena_models and not refresh:
+        return _coarena_models
+    import httpx
+
+    async with httpx.AsyncClient(timeout=15) as cl:
+        r = await cl.get(COARENA_URL + "/models")
+        r.raise_for_status()
+        _coarena_models = {m["id"]: m for m in r.json().get("data", []) if m.get("lifecycle", "active") == "active"}
+    return _coarena_models
+
+
+class Coarena:
+    def __init__(self, key: str, timeout: float = 40, transport: Any = None):
+        self.key = key
+        self.timeout = timeout
+        self.transport = transport  # tests pass an httpx.MockTransport
+
+    async def _effort(self, mid: str, thinking: str | None) -> str | None:
+        if not thinking:
+            return None
+        try:
+            info = (await coarena_models()).get(mid) or {}
+        except Exception:  # noqa: BLE001
+            return None
+        return pick_effort(thinking, (info.get("capabilities") or {}).get("efforts") or [])
+
+    async def stream(self, model: str, thinking: str | None, system: str, history: list[Any],
+                     tools: list[dict[str, Any]]) -> AsyncIterator[dict[str, Any]]:
+        import json
+
+        import httpx
+
+        if not self.key:
+            raise ModelError("немає ключа Coarena: додай його в Налаштуваннях (coarena.ai → Account → API keys)")
+        mid = model.removeprefix(COARENA_PREFIX)
+        body: dict[str, Any] = {"model": mid, "messages": to_openai(system, history), "stream": True,
+                                "stream_options": {"include_usage": True}}
+        if tools:
+            body["tools"] = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
+                                                               "parameters": t["parameters"]}} for t in tools]
+        effort = None if self.transport else await self._effort(mid, thinking)
+        if effort:
+            body["reasoning_effort"] = effort
+        headers = {"Authorization": f"Bearer {self.key}", "Accept": "text/event-stream"}
+        retries = 0
+        while True:
+            turn = Turn(model=model)
+            slots: dict[int, dict[str, str]] = {}
+            got_any = False
+            try:
+                async with asyncio.timeout(self.timeout):
+                    async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as cl:
+                        async with cl.stream("POST", COARENA_URL + "/chat/completions", json=body, headers=headers) as r:
+                            if r.status_code >= 400:
+                                err = (await r.aread()).decode("utf-8", "replace")
+                                raise _HTTPError(r.status_code, err, r.headers.get("retry-after"))
+                            async for line in r.aiter_lines():
+                                if not line.startswith("data:"):
+                                    continue
+                                data = line[5:].strip()
+                                if data == "[DONE]":
+                                    break
+                                ch = json.loads(data)
+                                u = ch.get("usage")
+                                if u:
+                                    turn.usage = {"in": u.get("prompt_tokens") or 0, "out": u.get("completion_tokens") or 0,
+                                                  "think": (u.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0}
+                                for choice in ch.get("choices") or []:
+                                    d = choice.get("delta") or {}
+                                    if d.get("content"):
+                                        got_any = True
+                                        turn.text += d["content"]
+                                        yield {"type": "text", "text": d["content"]}
+                                    for tc in d.get("tool_calls") or []:
+                                        s = slots.setdefault(tc.get("index", len(slots)), {"id": "", "name": "", "args": ""})
+                                        f = tc.get("function") or {}
+                                        s["id"] = s["id"] or tc.get("id") or ""
+                                        s["name"] = s["name"] or f.get("name") or ""
+                                        s["args"] += f.get("arguments") or ""
+                for i, s in sorted(slots.items()):
+                    try:
+                        args = json.loads(s["args"]) if s["args"].strip() else {}
+                    except ValueError:
+                        args = {}
+                    turn.calls.append({"id": s["id"] or f"call_{i}", "name": s["name"], "args": args if isinstance(args, dict) else {}})
+                turn.content = model_content(turn.text, turn.calls)
+                yield {"type": "done", "turn": turn}
+                return
+            except TimeoutError:
+                raise ModelError(f"модель {model} не відповіла за {int(self.timeout)} с") from None
+            except _HTTPError as e:
+                code = e.code
+                if code in RETRY_STATUS and retries < 2 and not got_any and "x-should-retry" not in e.text:
+                    retries += 1
+                    yield {"type": "retry", "reason": f"{code}: Coarena перевантажена, пробую ще раз"}
+                    await asyncio.sleep(min(float(e.retry_after or retries), 10))
+                    continue
+                if code == 401:
+                    raise ModelError("ключ Coarena не підходить (401)") from None
+                if code == 403:
+                    raise ModelError(f"Coarena відмовила (403): {e.text[:200]}. Якщо там model_api_terms_required, прийми умови Model API на coarena.ai") from None
+                if code == 404:
+                    raise ModelError(f"немає моделі {model} у Coarena: обери іншу в Налаштуваннях") from None
+                if code in RETRY_STATUS:
+                    raise ModelError(f"overloaded {code}: {e.text[:200]}") from None
+                raise ModelError(f"Coarena {code}: {e.text[:300]}") from None
+            except httpx.HTTPError as e:
+                if got_any:
+                    raise ModelError(f"обрив відповіді: {str(e)[:200]}") from None
+                raise ModelError(f"немає звʼязку з Coarena: {str(e)[:200]}") from None
+
+
+class _HTTPError(Exception):
+    def __init__(self, code: int, text: str, retry_after: str | None = None):
+        super().__init__(f"{code} {text[:200]}")
+        self.code, self.text, self.retry_after = code, text, retry_after
+
+
+class Router:
+    """Picks the provider by model name: "coarena/…" → Coarena, the rest → Gemini."""
+
+    def __init__(self, cfg: dict[str, Any]):
+        t = cfg.get("model_timeout", 40)
+        self.gemini = Gemini(cfg.get("gemini_key", ""), t)
+        self.coarena = Coarena(cfg.get("coarena_key", ""), t)
+
+    def stream(self, model: str, *args: Any) -> AsyncIterator[dict[str, Any]]:
+        return (self.coarena if is_coarena(model) else self.gemini).stream(model, *args)
+
+
+async def list_all_models(cfg: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """Gemini models (with a key) + Coarena models (public list). Returns (models, errors)."""
+    out, errors = [], []
+    if cfg.get("gemini_key"):
+        try:
+            out += await list_models(cfg["gemini_key"])
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"Gemini: {str(e)[:150]}")
+    try:
+        out += [COARENA_PREFIX + m for m in sorted(await coarena_models())]
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"Coarena: {str(e)[:150]}")
+    return out, errors

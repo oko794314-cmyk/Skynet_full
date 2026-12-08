@@ -14,6 +14,7 @@ from typing import Any
 DEFAULTS: dict[str, Any] = {
     "gemini_key": "",
     "perplexity_key": "",
+    "coarena_key": "",  # coarena.ai: models named "coarena/<id>" go there
     # Fast model for chat and one-step actions, stronger one for multi-step tasks.
     # "-latest" aliases follow Google's newest Flash / Flash-Lite, so nothing goes stale.
     "chat_model": "gemini-flash-lite-latest",
@@ -58,6 +59,8 @@ def load() -> dict[str, Any]:
         data["gemini_key"] = os.environ.get("GEMINI_API_KEY", "") or os.environ.get("GOOGLE_API_KEY", "")
     if not data["perplexity_key"]:
         data["perplexity_key"] = os.environ.get("PERPLEXITY_API_KEY", "")
+    if not data["coarena_key"]:
+        data["coarena_key"] = os.environ.get("COARENA_API_KEY", "")
     return data
 
 
@@ -80,7 +83,7 @@ def save(changes: dict[str, Any]) -> dict[str, Any]:
 def public(cfg: dict[str, Any]) -> dict[str, Any]:
     """Settings safe to show in the UI: keys are masked."""
     out = dict(cfg)
-    for k in ("gemini_key", "perplexity_key"):
+    for k in ("gemini_key", "perplexity_key", "coarena_key"):
         v = out.get(k) or ""
         out[k] = ("…" + v[-4:]) if v else ""
     return out

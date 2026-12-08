@@ -50,7 +50,7 @@ def short(v: Any, n: int = 300) -> str:
 
 class Agent:
     def __init__(self, model_factory: Callable[[dict[str, Any]], Any] | None = None):
-        self.model_factory = model_factory or (lambda cfg: llm.Gemini(cfg["gemini_key"], cfg.get("model_timeout", 40)))
+        self.model_factory = model_factory or llm.Router
         self.history: list[Any] = []
         self.session_allowed = False
         self.pending: dict[str, asyncio.Future] = {}
