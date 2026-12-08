@@ -295,6 +295,8 @@ class OpenAICompat:
                     yield {"type": "retry", "reason": f"{code}: {self.provider} перевантажений або ліміт, пробую ще раз"}
                     await asyncio.sleep(retries * 1.5)
                     continue
+                if code == 403 and "terms" in str(e).lower():
+                    raise ModelError(f"{self.provider}: спершу прийми умови Model API на сайті ({str(e)[:120]})") from None
                 if code in (401, 403):
                     raise ModelError(f"ключ {self.provider} не підходить ({code}): {str(e)[:150]}") from None
                 if code == 404:

@@ -59,6 +59,8 @@ def load() -> dict[str, Any]:
             pass
     if not data["gemini_key"]:
         data["gemini_key"] = os.environ.get("GEMINI_API_KEY", "") or os.environ.get("GOOGLE_API_KEY", "")
+    if not data["coarena_key"]:
+        data["coarena_key"] = os.environ.get("COARENA_API_KEY", "")
     if not data["perplexity_key"]:
         data["perplexity_key"] = os.environ.get("PERPLEXITY_API_KEY", "")
     return data
