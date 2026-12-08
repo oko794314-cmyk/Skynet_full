@@ -18,10 +18,11 @@ DEFAULTS: dict[str, Any] = {
     "coarena_base": "https://coarena.ai/api/v1",
     # Fast model for chat and one-step actions, stronger one for multi-step tasks.
     # A name like "coarena/claude-haiku-5-5" uses Coarena instead of Google.
-    # "-latest" aliases follow Google's newest Flash / Flash-Lite, so nothing goes stale.
-    "chat_model": "gemini-flash-lite-latest",
+    # Measured on Svat's PC (2026-12-08, «привіт» with all tools): 3.5-flash-lite minimal 0.7 s,
+    # 3.1-flash-lite low 0.9 s; 3.5-flash-lite on low 11.9 s, 3.5-flash 53 s.
+    "chat_model": "gemini-3.5-flash-lite",
     "chat_thinking": "minimal",
-    "task_model": "gemini-flash-latest",
+    "task_model": "gemini-3.1-flash-lite",
     "task_thinking": "low",
     "film_site": "uaserials.com",
     "max_steps": 15,

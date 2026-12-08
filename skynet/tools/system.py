@@ -27,23 +27,49 @@ SETTINGS = {
       {"percent": {"type": "integer"}}, ["percent"], level=FREE, timeout=10)
 def set_brightness(percent: int) -> str:
     p = max(0, min(100, int(percent)))
+    errors = []
+    if IS_WIN:
+        # Laptop screens: Windows' own WMI call (works where the library sees no display).
+        r = subprocess.run(["powershell", "-NoProfile", "-Command",
+                            f"(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction Stop | "
+                            f"Invoke-CimMethod -MethodName WmiSetBrightness -Arguments @{{Timeout=1;Brightness={p}}}) | Out-Null"],
+                           capture_output=True, timeout=8, creationflags=0x08000000)
+        if r.returncode == 0:
+            return f"яскравість {p}%"
+        errors.append("WMI")
     try:
         import screen_brightness_control as sbc  # type: ignore
 
-        sbc.set_brightness(p)  # laptops (WMI) and monitors over DDC/CI
+        sbc.set_brightness(p)  # external monitors over DDC/CI
         return f"яскравість {p}%"
-    except ImportError:
-        pass
     except Exception as e:  # noqa: BLE001
-        raise ToolError(f"монітор не дає міняти яскравість ({str(e)[:120]})") from None
+        errors.append(str(e)[:80])
+    raise ToolError("монітор не дає міняти яскравість з Windows (" + "; ".join(errors) + ")")
+
+
+@tool("audio_devices", "Пристрої звуку: які є і який вибрано для виводу (без кліків у налаштуваннях).",
+      {}, [], level=FREE, timeout=10)
+def audio_devices() -> str:
     if not IS_WIN:
-        raise ToolError("яскравість працює лише на Windows")
-    r = subprocess.run(["powershell", "-NoProfile", "-Command",
-                        f"(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods).WmiSetBrightness(1,{p})"],
-                       capture_output=True, timeout=8, creationflags=0x08000000)
-    if r.returncode:
-        raise ToolError("цей монітор не дає міняти яскравість з Windows")
-    return f"яскравість {p}%"
+        raise ToolError("працює лише на Windows")
+    import comtypes  # type: ignore
+    from pycaw.pycaw import AudioUtilities  # type: ignore
+
+    comtypes.CoInitialize()
+    try:
+        default = AudioUtilities.GetSpeakers()
+        default_id = default.GetId() if hasattr(default, "GetId") else getattr(default, "id", "")
+        lines = []
+        for d in AudioUtilities.GetAllDevices():
+            state = str(getattr(d, "state", ""))
+            if "Active" not in state:
+                continue
+            flow = "вихід" if str(getattr(d, "id", "")).startswith("{0.0.0") else "вхід"
+            mark = "  ← вибрано" if getattr(d, "id", None) == default_id else ""
+            lines.append(f"{flow}: {d.FriendlyName}{mark}")
+        return "\n".join(lines) or "немає активних пристроїв"
+    finally:
+        comtypes.CoUninitialize()
 
 
 @tool("lock_pc", "Заблокувати комп'ютер (екран входу).", {}, [], level=SESSION, timeout=5)

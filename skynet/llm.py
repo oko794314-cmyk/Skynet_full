@@ -119,8 +119,14 @@ def _config(system: str, tools: list[dict[str, Any]], thinking: str | None):
             types.FunctionDeclaration(name=t["name"], description=t["description"],
                                       parameters_json_schema=t["parameters"]) for t in tools])]
     if thinking:
-        cfg["thinking_config"] = types.ThinkingConfig(thinking_level=thinking)
+        cfg["thinking_config"] = types.ThinkingConfig(thinking_level=thinking, include_thoughts=False)
     return types.GenerateContentConfig(**cfg)
+
+
+def looks_like_thought(text: str, so_far: str) -> bool:
+    """Some Flash-Lite answers leak bits of their reasoning («thought thought…») as plain text."""
+    t = text.strip().lower()
+    return not so_far.strip() and (t.startswith("thought") or t in ("thinking", "thought"))
 
 
 def _status(e: Exception) -> int:
@@ -163,7 +169,7 @@ class Gemini:
                                 if not fc.id:
                                     fc.id = make_call_id()
                                 turn.calls.append({"id": fc.id, "name": fc.name, "args": dict(fc.args or {})})
-                            elif part.text and not part.thought:
+                            elif part.text and not part.thought and not looks_like_thought(part.text, turn.text):
                                 got_any = True
                                 turn.text += part.text
                                 yield {"type": "text", "text": part.text}

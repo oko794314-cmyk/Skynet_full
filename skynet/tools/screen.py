@@ -86,10 +86,10 @@ CLICKABLE = {"ButtonControl", "MenuItemControl", "ListItemControl", "TabItemCont
 KIND_UA = {"ButtonControl": "кнопка", "MenuItemControl": "меню", "ListItemControl": "пункт", "TabItemControl": "вкладка",
            "HyperlinkControl": "посилання", "CheckBoxControl": "галочка", "RadioButtonControl": "перемикач",
            "ComboBoxControl": "список", "TreeItemControl": "пункт", "EditControl": "поле", "SplitButtonControl": "кнопка",
-           "DocumentControl": "документ"}
+           "DocumentControl": "документ", "TextControl": "текст"}
 
 
-@tool("ui_elements", "Кнопки, поля, меню активного вікна текстом з номерами (дешево і точно). Далі click_element за номером. Найкраще для звичайних програм Windows.",
+@tool("ui_elements", "Кнопки, поля, меню і написи активного вікна текстом з номерами (дешево і точно). Далі click_element за номером. Найкраще для програм Windows.",
       {"window": {"type": "string", "description": "яке вікно (необов'язково, інакше активне)"}}, [], timeout=20)
 def ui_elements(window: str = "") -> str:
     if not IS_WIN:
@@ -109,13 +109,24 @@ def ui_elements(window: str = "") -> str:
             root = auto.GetForegroundControl()
         if root is None:
             raise ToolError("немає активного вікна")
+        # Store apps (Settings, Calculator): the frame window only holds the title bar,
+        # the content lives in a CoreWindow child.
+        if root.ClassName == "ApplicationFrameWindow":
+            core = root.Control(searchDepth=1, ClassName="Windows.UI.Core.CoreWindow")
+            if core and core.Exists(0, 0):
+                root = core
         items: list[dict[str, Any]] = []
         deadline = time.time() + 6
-        for ctrl, depth in auto.WalkControl(root, includeTop=False, maxDepth=25):
-            if time.time() > deadline or len(items) >= 120:
+        texts = 0
+        for ctrl, depth in auto.WalkControl(root, includeTop=False, maxDepth=40):
+            if time.time() > deadline or len(items) >= 150:
                 break
+            if ctrl.ControlTypeName == "TextControl":
+                texts += 1
+                if texts > 60:
+                    continue
             t = ctrl.ControlTypeName
-            if t not in CLICKABLE:
+            if t not in CLICKABLE and t != "TextControl":
                 continue
             try:
                 r = ctrl.BoundingRectangle

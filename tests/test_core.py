@@ -352,3 +352,26 @@ def test_click_needs_a_screenshot_first():
         screen.to_real(10, 10)
     screen._state.update(size=(1366, 768), scale=1.40556, left=0, top=0)
     assert screen.to_real(683, 384) == (960, 540)
+
+
+async def test_loop_guard_stops_third_identical_click():
+    fm = FakeModel([("echo_test", {"x": "a"}), ("echo_test", {"x": "a"}), ("echo_test", {"x": "a"}), "не вийшло"])
+    a = agent_mod.Agent(lambda cfg: fm)
+    ev, emit = collect()
+    await a.handle("тест", emit)
+    assert len([e for e in ev if e["type"] == "step_done"]) == 2
+    assert agent_mod.call_signature("click", {"x": 100, "y": 200}) == agent_mod.call_signature("click", {"x": 104, "y": 196})
+
+
+async def test_missing_model_falls_back_to_other():
+    fm = FakeModel([llm.ModelError("немає моделі x"), "Привіт"])
+    a = agent_mod.Agent(lambda cfg: fm)
+    ev, emit = collect()
+    await a.handle("привіт", emit)
+    assert len(fm.calls) == 2 and fm.calls[0][0] != fm.calls[1][0]
+
+
+def test_thought_leak_filter():
+    assert llm.looks_like_thought("thought thought", "")
+    assert not llm.looks_like_thought("Привіт", "")
+    assert not llm.looks_like_thought("thought", "Я подумав")

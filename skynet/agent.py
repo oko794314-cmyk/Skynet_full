@@ -28,8 +28,9 @@ SYSTEM = """Ти Скайнет, особистий помічник на Window
 - Фільм чи серіал: play_film (сайт людини: {film_site}). YouTube: play_youtube. Музика/пауза: media_key.
 - Свіжі факти, новини, ціни, розклади: web_search. Не вигадуй.
 - Презентація, таблиця, документ: make_presentation / make_spreadsheet / make_document, зміст придумай сам, якісно.
+- Спершу шукай готовий інструмент (звук, яскравість, вікна, налаштування); мишка лише коли готового немає.
 - Екран, мишка, клавіатура: спершу ui_elements (дешево, текстом) і click_element; screenshot лише коли без картинки не зрозуміти; click/scroll/drag за координатами скріну; type_here друкує в поле під курсором. Після дії перевір результат (ui_elements або screenshot), перш ніж казати «готово».
-- Яскравість: set_brightness. Налаштування Windows: open_settings. Блокування: lock_pc.
+- Звук: audio_devices показує пристрої й вибраний вихід. Яскравість: set_brightness. Налаштування Windows: open_settings. Блокування: lock_pc.
 - Програми й вікна: open_app (кілька програм: кілька викликів одразу), window (згорнути все, закрити, перейти), type_text (друк у програму; він сам чекає вікно), press_keys.
 - Невідомий сайт: browser_open, далі browser_click / browser_type за номерами елементів.
 - Якщо треба вибір людини (сеанси, варіанти), покажи короткий нумерований список і чекай відповіді.
@@ -48,6 +49,16 @@ def system_prompt(cfg: dict[str, Any]) -> str:
 def short(v: Any, n: int = 300) -> str:
     s = str(v)
     return s if len(s) <= n else s[:n] + "…"
+
+
+def call_signature(name: str, args: dict[str, Any]) -> str:
+    """Clicks a few pixels apart count as the same click: that is how a model gets stuck."""
+    norm = {}
+    for k, v in sorted(args.items()):
+        norm[k] = round(v / 25) if isinstance(v, (int, float)) and k in ("x", "y", "x1", "y1", "x2", "y2") else v
+    import json
+
+    return name + json.dumps(norm, ensure_ascii=False, sort_keys=True, default=str)
 
 
 class Agent:
@@ -197,6 +208,8 @@ class Agent:
         schemas = [t.schema() for t in base.REGISTRY.values()]
         name, level = cfg["chat_model"], cfg.get("chat_thinking") or None
         heavy = False
+        switched = False
+        seen: dict[str, int] = {}
         for step in range(int(cfg.get("max_steps", 15))):
             await emit({"type": "model", "model": name, "thinking": level})
             t0 = time.perf_counter()
@@ -213,10 +226,16 @@ class Agent:
                     elif ev["type"] == "done":
                         turn = ev["turn"]
             except llm.ModelError as e:
-                if "overloaded" in str(e) and name != cfg["task_model"]:
-                    await emit({"type": "note", "text": f"{name} перевантажена, перемикаюсь на {cfg['task_model']}"})
-                    name, level = cfg["task_model"], cfg.get("task_thinking") or None
-                    continue
+                # Free keys have a separate limit per model: the other model usually still answers.
+                msg = str(e)
+                if not switched and ("overloaded" in msg or "немає моделі" in msg):
+                    switched = True
+                    other = (cfg["task_model"], cfg.get("task_thinking")) if name == cfg["chat_model"] else \
+                        (cfg["chat_model"], cfg.get("chat_thinking"))
+                    if other[0] != name:
+                        await emit({"type": "note", "text": f"{name}: {msg[:80]}. Перемикаюсь на {other[0]}"})
+                        name, level = other[0], other[1] or None
+                        continue
                 raise
             assert turn is not None
             provider = llm.split_model(name)[0]
@@ -232,7 +251,14 @@ class Agent:
                 return
             results = []
             for call in turn.calls:
-                out = await self.call_tool(call["name"], call["args"], ctx, emit)
+                sig = call_signature(call["name"], call["args"])
+                seen[sig] = seen.get(sig, 0) + 1
+                if seen[sig] >= 3 and call["name"] not in ("screenshot", "ui_elements", "browser_read", "list_windows"):
+                    out = ("НЕ виконано: це вже третя однакова спроба. Не повторюй. Зміни підхід "
+                           "(інший інструмент, ui_elements замість кліків навмання) або чесно скажи людині, що не вийшло.")
+                    await emit({"type": "note", "text": f"Зупинив повтор: {call['name']} утретє"})
+                else:
+                    out = await self.call_tool(call["name"], call["args"], ctx, emit)
                 r: dict[str, Any] = {"id": call["id"], "name": call["name"]}
                 if isinstance(out, dict) and out.get("image"):
                     r["output"], r["image"] = out.get("text", "скрін"), out["image"]
