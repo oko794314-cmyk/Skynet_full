@@ -140,8 +140,11 @@ def ui_elements(window: str = "") -> str:
                 name = clean_name(ctrl.Name or "")
                 if not name and t != "EditControl":
                     continue
-                if t == "TextControl" and items and items[-1]["kind"] != "текст" and name in items[-1]["name"]:
-                    continue  # a button's own caption: already shown with the button
+                cx, cy = (r.left + r.right) // 2, (r.top + r.bottom) // 2
+                if t == "TextControl" and items and items[-1]["kind"] != "текст":
+                    p = items[-1]
+                    if name in p["name"] or (p["l"] <= cx <= p["r"] and p["t"] <= cy <= p["b"]):
+                        continue  # a button's own caption: already shown with the button
                 value = ""
                 if t == "EditControl":
                     try:
@@ -150,8 +153,8 @@ def ui_elements(window: str = "") -> str:
                         value = ""
             except Exception:
                 continue
-            items.append({"name": name[:60], "kind": KIND_UA.get(t, t), "x": (r.left + r.right) // 2,
-                          "y": (r.top + r.bottom) // 2, "value": value})
+            items.append({"name": name[:60], "kind": KIND_UA.get(t, t), "x": cx, "y": cy, "value": value,
+                          "l": r.left, "r": r.right, "t": r.top, "b": r.bottom})
         _state["elements"] = items
         title = root.Name or ""
     if not items:

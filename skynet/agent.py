@@ -22,14 +22,15 @@ Emit = Callable[[dict[str, Any]], Awaitable[None]]
 DAYS = ["понеділок", "вівторок", "середа", "четвер", "пʼятниця", "субота", "неділя"]
 
 SYSTEM = """Ти Скайнет, особистий помічник на Windows-ПК людини. Говори українською, коротко і по-людськи.
-Зараз {now}.
+Зараз {now}. Тека користувача: {home}.
 Правила:
 - Роби, а не розповідай. Якщо є інструмент для задачі, одразу клич його, без зайвих питань.
 - Фільм чи серіал: play_film (сайт людини: {film_site}). YouTube: play_youtube. Музика/пауза: media_key.
 - Свіжі факти, новини, ціни, розклади: web_search. Не вигадуй.
 - Презентація, таблиця, документ: make_presentation / make_spreadsheet / make_document, зміст придумай сам, якісно.
 - Спершу шукай готовий інструмент (звук, яскравість, вікна, налаштування); мишка лише коли готового немає.
-- Питання про те, що на екрані чи в програмі: завжди спершу подивись (ui_elements або screenshot), ніколи з пам'яті.
+- Стан ПК міг змінитись після попередніх повідомлень: про відкриті вікна вір рядку «Відкриті вікна зараз», а не пам'яті.
+- Вміст теки: list_folder. Питання про те, що на екрані чи в програмі: завжди спершу подивись (ui_elements або screenshot), ніколи з пам'яті.
 - Екран, мишка, клавіатура: спершу ui_elements (дешево, текстом) і click_element за назвою; screenshot лише коли без картинки не зрозуміти; click/scroll/drag за координатами скріну; type_here друкує в поле під курсором. Після дії перевір результат (ui_elements або screenshot), перш ніж казати «готово».
 - Звук: audio_devices показує пристрої й вибраний вихід. Яскравість: set_brightness. Налаштування Windows: open_settings. Блокування: lock_pc.
 - Програми й вікна: open_app (кілька програм: кілька викликів одразу), window (згорнути все, закрити, перейти), type_text (друк у програму; він сам чекає вікно), press_keys.
@@ -44,7 +45,24 @@ def system_prompt(cfg: dict[str, Any]) -> str:
     now = datetime.now()
     f = memory.facts()
     facts = ("Що відомо про людину:\n" + "\n".join(f"- {x}" for x in f)) if f else ""
-    return SYSTEM.format(now=f"{DAYS[now.weekday()]}, {now:%d.%m.%Y %H:%M}", film_site=cfg.get("film_site"), facts=facts)
+    from pathlib import Path
+
+    return SYSTEM.format(now=f"{DAYS[now.weekday()]}, {now:%d.%m.%Y %H:%M}", home=Path.home(),
+                         film_site=cfg.get("film_site"), facts=facts)
+
+
+async def open_windows_note() -> str:
+    """A cheap, true picture of the screen for each new message, so the model does not answer from memory."""
+    try:
+        from .tools import windows
+
+        if not windows.IS_WIN:
+            return ""
+        ws = await asyncio.wait_for(asyncio.to_thread(windows.windows), 1.5)
+        titles = [t for _, t, _ in ws if t != "Скайнет Лаб"][:12]
+        return "\n[Відкриті вікна зараз: " + ("; ".join(titles) if titles else "немає") + "]"
+    except Exception:
+        return ""
 
 
 def short(v: Any, n: int = 300) -> str:
@@ -146,6 +164,15 @@ class Agent:
             cut += 1  # start at a plain user message, never between a call and its result
         self.history = self.history[cut:]
 
+    def _shrink_old_tools(self, limit: int = 300) -> None:
+        """Earlier requests' tool outputs are cut short: they are paid for again on every new call."""
+        for m in self.history:
+            if m["role"] == "tool":
+                for r in m["results"]:
+                    r.pop("image", None)
+                    if isinstance(r.get("output"), str) and len(r["output"]) > limit:
+                        r["output"] = r["output"][:limit] + "…(скорочено)"
+
     def _drop_old_images(self) -> None:
         """Only the newest screenshot goes to the model: old ones would be paid for again on every step."""
         for m in self.history:
@@ -203,7 +230,8 @@ class Agent:
             return
 
         self._repair()
-        self.history.append({"role": "user", "text": text})
+        self._shrink_old_tools()
+        self.history.append({"role": "user", "text": text + await open_windows_note()})
         model = self.model_factory(cfg)
         system = system_prompt(cfg)
         schemas = [t.schema() for t in base.REGISTRY.values()]

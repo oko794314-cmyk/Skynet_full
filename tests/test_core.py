@@ -388,3 +388,24 @@ def test_ui_element_names_and_lookup():
     assert screen.find_element(items, n=3) == 2
     with pytest.raises(base.ToolError):
         screen.find_element(items, name="сім")
+
+
+def test_list_folder_and_empty_find(tmp_path):
+    from skynet.tools import files
+
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b.txt").write_text("x")
+    out = files.list_folder(str(tmp_path))
+    assert "тек 1, файлів 1" in out and "a" in out and "b.txt" in out
+    with pytest.raises(base.ToolError):
+        files.find_files("*")
+
+
+async def test_old_tool_outputs_are_shortened():
+    fm = FakeModel([("echo_test", {"x": "y" * 1000}), "ok", "ok2"])
+    a = agent_mod.Agent(lambda cfg: fm)
+    ev, emit = collect()
+    await a.handle("перше", emit)
+    await a.handle("друге", emit)
+    out = [m for m in a.history if m["role"] == "tool"][0]["results"][0]["output"]
+    assert len(out) < 400 and out.endswith("(скорочено)")
