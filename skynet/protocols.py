@@ -90,6 +90,19 @@ def quick(text: str) -> list[tuple[str, dict[str, Any]]] | None:
         return [("media_key", {"action": "mute"})]
     if t in ("вийди з повного екрана", "вийди з повноекранного", "згорни відео"):
         return [("exit_fullscreen", {})]
+    m = re.fullmatch(r"(?:постав |зроби |встанови )?яскравість(?: екрана)?(?: на)? (\d{1,3})(?: ?%| відсотків)?", t)
+    if m:
+        return [("set_brightness", {"percent": int(m.group(1))})]
+    if re.fullmatch(r"заблокуй (?:комп|пк|комп'ютер|компʼютер|екран|комп’ютер)", t):
+        return [("lock_pc", {})]
+    if t in ("зроби скрін", "зроби скріншот", "скрін", "скріншот", "сфоткай екран"):
+        return [("save_screenshot", {})]
+    m = re.fullmatch(r"(?:відкрий )?налаштування (.{2,30})", t)
+    if m:
+        from .tools.system import SETTINGS
+
+        if m.group(1) in SETTINGS:
+            return [("open_settings", {"page": m.group(1)})]
     if t in MINIMIZE_ALL:
         return [("window", {"action": "minimize_all"})]
     if t in RESTORE_ALL:

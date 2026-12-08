@@ -316,3 +316,39 @@ async def test_openai_compat_streams_text_and_tool_calls(monkeypatch):
     assert turn.text == "Відкриваю" and turn.calls == [{"id": "t1", "name": "open_app", "args": {"name": "chrome"}}]
     assert seen["auth"] == "Bearer k123" and b'"tools"' in seen["body"]
     assert turn.usage["in"] == 10
+
+
+def test_quick_system_commands():
+    assert protocols.quick("яскравість 70") == [("set_brightness", {"percent": 70})]
+    assert protocols.quick("заблокуй комп") == [("lock_pc", {})]
+    assert protocols.quick("зроби скрін") == [("save_screenshot", {})]
+    assert protocols.quick("відкрий налаштування bluetooth") == [("open_settings", {"page": "bluetooth"})]
+
+
+async def test_screenshot_goes_to_model_once(monkeypatch):
+    @base.tool("shot_test", "test", {}, [])
+    def shot_test():
+        return {"text": "скрін 10x10", "image": b"\xff\xd8jpeg"}
+
+    fm = FakeModel([("shot_test", {}), ("shot_test", {}), "бачу"])
+    a = agent_mod.Agent(lambda cfg: fm)
+    ev, emit = collect()
+    await a.handle("що на екрані", emit)
+    tools = [m for m in a.history if m["role"] == "tool"]
+    assert "image" not in tools[0]["results"][0] and "прибрано" in tools[0]["results"][0]["output"]
+    assert tools[1]["results"][0]["image"] == b"\xff\xd8jpeg"
+    assert any("image" in e for e in ev if e["type"] == "step_done")
+    g = llm.to_gemini(a.history)
+    assert g[-2].parts[-1].inline_data.mime_type == "image/jpeg"
+    o = llm.to_openai("s", a.history)
+    assert o[-2]["role"] == "user" and o[-2]["content"][1]["type"] == "image_url"
+
+
+def test_click_needs_a_screenshot_first():
+    from skynet.tools import screen
+
+    screen._state["size"] = (0, 0)
+    with pytest.raises(base.ToolError):
+        screen.to_real(10, 10)
+    screen._state.update(size=(1366, 768), scale=1.40556, left=0, top=0)
+    assert screen.to_real(683, 384) == (960, 540)

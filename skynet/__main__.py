@@ -41,6 +41,10 @@ def main() -> None:
     a = ap.parse_args()
     import uvicorn
 
+    from .tools.screen import dpi_aware
+
+    dpi_aware()
+
     url = f"http://127.0.0.1:{a.port}/"
     if not a.no_window:
         threading.Thread(target=lambda: (time.sleep(1.5), open_window(url)), daemon=True).start()

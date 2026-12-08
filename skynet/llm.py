@@ -88,10 +88,13 @@ def to_gemini(history: list[dict[str, Any]]) -> list[Any]:
                                         thought_signature=b"skip_thought_signature_validator"))
             out.append(types.Content(role="model", parts=parts or [types.Part(text=" ")]))
         elif m["role"] == "tool":
-            out.append(types.Content(role="user", parts=[
-                types.Part(function_response=types.FunctionResponse(
-                    id=r["id"], name=r["name"], response=r["output"] if isinstance(r["output"], dict) else {"result": r["output"]}))
-                for r in m["results"]]))
+            parts = [types.Part(function_response=types.FunctionResponse(
+                id=r["id"], name=r["name"], response=r["output"] if isinstance(r["output"], dict) else {"result": r["output"]}))
+                for r in m["results"]]
+            for r in m["results"]:
+                if r.get("image"):  # the screenshot travels next to the tool's answer
+                    parts.append(types.Part.from_bytes(data=r["image"], mime_type="image/jpeg"))
+            out.append(types.Content(role="user", parts=parts))
     return out
 
 
@@ -214,10 +217,19 @@ def to_openai(system: str, history: list[dict[str, Any]]) -> list[dict[str, Any]
                 a["content"] = ""
             msgs.append(a)
         elif m["role"] == "tool":
+            images = []
             for r in m["results"]:
                 out = r["output"]
                 msgs.append({"role": "tool", "tool_call_id": r["id"],
                              "content": out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)})
+                if r.get("image"):
+                    images.append(r["image"])
+            if images:  # tool messages are text-only in this API: the picture goes in a user message
+                import base64
+
+                msgs.append({"role": "user", "content": [{"type": "text", "text": "Скрін екрана:"}] + [
+                    {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(i).decode()}}
+                    for i in images]})
     return msgs
 
 

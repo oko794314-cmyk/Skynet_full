@@ -15,7 +15,7 @@ from . import config, llm, memory, protocols
 from .tools import base
 
 # Importing the modules registers their tools.
-from .tools import browser, files, media, office, pc, web, windows  # noqa: F401
+from .tools import browser, files, media, office, pc, screen, system, web, windows  # noqa: F401
 
 Emit = Callable[[dict[str, Any]], Awaitable[None]]
 
@@ -28,6 +28,8 @@ SYSTEM = """Ти Скайнет, особистий помічник на Window
 - Фільм чи серіал: play_film (сайт людини: {film_site}). YouTube: play_youtube. Музика/пауза: media_key.
 - Свіжі факти, новини, ціни, розклади: web_search. Не вигадуй.
 - Презентація, таблиця, документ: make_presentation / make_spreadsheet / make_document, зміст придумай сам, якісно.
+- Екран, мишка, клавіатура: спершу ui_elements (дешево, текстом) і click_element; screenshot лише коли без картинки не зрозуміти; click/scroll/drag за координатами скріну; type_here друкує в поле під курсором. Після дії перевір результат (ui_elements або screenshot), перш ніж казати «готово».
+- Яскравість: set_brightness. Налаштування Windows: open_settings. Блокування: lock_pc.
 - Програми й вікна: open_app (кілька програм: кілька викликів одразу), window (згорнути все, закрити, перейти), type_text (друк у програму; він сам чекає вікно), press_keys.
 - Невідомий сайт: browser_open, далі browser_click / browser_type за номерами елементів.
 - Якщо треба вибір людини (сеанси, варіанти), покажи короткий нумерований список і чекай відповіді.
@@ -107,8 +109,15 @@ class Agent:
                 raise
             except Exception as e:  # noqa: BLE001
                 out, ok = f"помилка: {type(e).__name__}: {short(e, 200)}", False
-        await emit({"type": "step_done", "id": sid, "tool": name, "ok": ok, "result": short(out, 600),
-                    "ms": int((time.perf_counter() - t0) * 1000)})
+        ev = {"type": "step_done", "id": sid, "tool": name, "ok": ok, "ms": int((time.perf_counter() - t0) * 1000)}
+        if isinstance(out, dict) and out.get("image"):
+            import base64
+
+            ev["image"] = base64.b64encode(out["image"]).decode()
+            ev["result"] = short(out.get("text", ""), 600)
+        else:
+            ev["result"] = short(out, 600)
+        await emit(ev)
         return out
 
     def _repair(self) -> None:
@@ -124,6 +133,14 @@ class Agent:
         while cut < len(self.history) and self.history[cut]["role"] != "user":
             cut += 1  # start at a plain user message, never between a call and its result
         self.history = self.history[cut:]
+
+    def _drop_old_images(self) -> None:
+        """Only the newest screenshot goes to the model: old ones would be paid for again on every step."""
+        for m in self.history:
+            if m["role"] == "tool":
+                for r in m["results"]:
+                    if r.pop("image", None) is not None:
+                        r["output"] = f"{r['output']} (старий скрін прибрано)"
 
     def reset(self) -> None:
         self.history = []
@@ -216,10 +233,16 @@ class Agent:
             results = []
             for call in turn.calls:
                 out = await self.call_tool(call["name"], call["args"], ctx, emit)
-                results.append({"id": call["id"], "name": call["name"],
-                                "output": out if isinstance(out, (str, dict)) else str(out)})
+                r: dict[str, Any] = {"id": call["id"], "name": call["name"]}
+                if isinstance(out, dict) and out.get("image"):
+                    r["output"], r["image"] = out.get("text", "скрін"), out["image"]
+                else:
+                    r["output"] = out if isinstance(out, (str, dict)) else str(out)
+                results.append(r)
                 t = base.REGISTRY.get(call["name"])
                 heavy = heavy or bool(t and t.heavy)
+            if any(r.get("image") for r in results):
+                self._drop_old_images()
             self.history.append({"role": "tool", "results": results})
             if heavy and name == cfg["chat_model"]:
                 name, level = cfg["task_model"], cfg.get("task_thinking") or None
