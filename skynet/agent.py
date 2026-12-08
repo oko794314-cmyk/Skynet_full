@@ -25,9 +25,11 @@ SYSTEM = """Ти Скайнет, особистий помічник на Window
 Зараз {now}. Тека користувача: {home}.
 Правила:
 - Роби, а не розповідай. Якщо є інструмент для задачі, одразу клич його, без зайвих питань.
-- Фільм чи серіал: play_film (сайт людини: {film_site}). YouTube: play_youtube. Музика/пауза: media_key.
+- Фільм чи серіал: play_film (сайт людини: {film_site}). YouTube: play_youtube (шукай українською). Музика/пауза: media_key.
 - Свіжі факти, новини, ціни, розклади: web_search. Не вигадуй.
 - Презентація, таблиця, документ: make_presentation / make_spreadsheet / make_document, зміст придумай сам, якісно.
+- Особисті вікна людини (її браузер, ключі, паролі, банк) не чіпай. Інтернет: web_search, fetch_page або свій browser_open.
+- Кілька кнопок підряд (калькулятор, цифри): click_sequence одним викликом.
 - Спершу шукай готовий інструмент (звук, яскравість, вікна, налаштування); мишка лише коли готового немає.
 - Стан ПК міг змінитись після попередніх повідомлень: про відкриті вікна вір рядку «Відкриті вікна зараз», а не пам'яті.
 - Вміст теки: list_folder. Питання про те, що на екрані чи в програмі: завжди спершу подивись (ui_elements або screenshot), ніколи з пам'яті.
@@ -68,6 +70,58 @@ async def open_windows_note() -> str:
 def short(v: Any, n: int = 300) -> str:
     s = str(v)
     return s if len(s) <= n else s[:n] + "…"
+
+
+# Tools outside "core" are sent to the model only when the request needs them:
+# every tool description is paid for on every call, so a smaller list is cheaper and faster.
+GROUPS: dict[str, set[str]] = {
+    "browser": {"browser_open", "browser_read", "browser_click", "browser_type", "browser_key", "video_fullscreen", "exit_fullscreen"},
+    "office": {"make_presentation", "make_spreadsheet", "make_document", "read_file", "write_file"},
+    "mouse": {"click", "drag", "scroll", "type_here"},
+    "protocols": {"save_protocol", "list_protocols"},
+    "misc": {"lock_pc", "save_screenshot", "forget", "list_windows"},
+}
+KEYWORDS: dict[str, tuple[str, ...]] = {
+    "browser": ("сайт", "сторінк", "http", "www", ".com", ".ua", "браузер", "замов", "купи", "квит", "форм", "зареєстр",
+                "увійди", "логін", "кошик", "сеанс", "кіно"),
+    "office": ("презентац", "слайд", "таблиц", "excel", "ексел", "документ", "word", "ворд", "звіт", "файл", "прочитай", "запиши"),
+    "mouse": ("мишк", "клікн", "клацн", "натисн", "прокрут", "перетяг", "гортай", "введи", "впиши"),
+    "protocols": ("протокол", "сценарі", "режим"),
+    "misc": ("заблокуй", "скрін", "забудь", "вікна"),
+}
+TRIGGERS = {"screenshot": "mouse", "ui_elements": "mouse", "play_film": "browser", "play_youtube": "browser"}
+
+
+def group_of(tool_name: str) -> str:
+    for g, names in GROUPS.items():
+        if tool_name in names:
+            return g
+    return "core"
+
+
+def pick_groups(text: str, history: list[dict[str, Any]]) -> set[str]:
+    low = text.lower()
+    groups = {g for g, kws in KEYWORDS.items() if any(k in low for k in kws)}
+    for m in history[-12:]:  # keep what this conversation has been using
+        for c in m.get("calls", []) if m["role"] == "assistant" else []:
+            g = group_of(c["name"])
+            if g != "core":
+                groups.add(g)
+            if c["name"] in TRIGGERS:
+                groups.add(TRIGGERS[c["name"]])
+    return groups
+
+
+def tool_schemas(groups: set[str]) -> list[dict[str, Any]]:
+    return [t.schema() for t in base.REGISTRY.values() if group_of(t.name) == "core" or group_of(t.name) in groups]
+
+
+@base.tool("more_tools", "Додати групу інструментів, якщо потрібних немає: browser (свій браузер, кнопки сайтів), "
+           "office (pptx/xlsx/docx, читати/писати файли), mouse (клік/прокрутка/перетягування/друк під курсором), "
+           "protocols (створити протокол), misc (блокування, скрін у файл, вікна).",
+           {"group": {"type": "string", "enum": list(GROUPS)}}, ["group"], timeout=2)
+def more_tools(group: str) -> str:
+    return "додано: " + ", ".join(sorted(GROUPS[group]))
 
 
 def call_signature(name: str, args: dict[str, Any]) -> str:
@@ -234,7 +288,7 @@ class Agent:
         self.history.append({"role": "user", "text": text + await open_windows_note()})
         model = self.model_factory(cfg)
         system = system_prompt(cfg)
-        schemas = [t.schema() for t in base.REGISTRY.values()]
+        groups = pick_groups(text, self.history)
         name, level = cfg["chat_model"], cfg.get("chat_thinking") or None
         heavy = False
         switched = False
@@ -245,7 +299,7 @@ class Agent:
             first = None
             turn: llm.Turn | None = None
             try:
-                async for ev in model.stream(name, level, system, self.history, schemas):
+                async for ev in model.stream(name, level, system, self.history, tool_schemas(groups)):
                     if ev["type"] == "text":
                         chunk = ev["text"]
                         if first is None:
@@ -300,6 +354,10 @@ class Agent:
                 results.append(r)
                 t = base.REGISTRY.get(call["name"])
                 heavy = heavy or bool(t and t.heavy)
+                if call["name"] == "more_tools" and call["args"].get("group") in GROUPS:
+                    groups.add(call["args"]["group"])
+                if call["name"] in TRIGGERS:
+                    groups.add(TRIGGERS[call["name"]])
             if any(r.get("image") for r in results):
                 self._drop_old_images()
             self.history.append({"role": "tool", "results": results})

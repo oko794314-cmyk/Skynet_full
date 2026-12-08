@@ -123,10 +123,22 @@ def _config(system: str, tools: list[dict[str, Any]], thinking: str | None):
     return types.GenerateContentConfig(**cfg)
 
 
-def looks_like_thought(text: str, so_far: str) -> bool:
-    """Some Flash-Lite answers leak bits of their reasoning («thought thought…») as plain text."""
-    t = text.strip().lower()
-    return not so_far.strip() and (t.startswith("thought") or t in ("thinking", "thought"))
+def clean_start(text: str, so_far: str, signed: bool = False) -> str:
+    """Flash-Lite sometimes leaks scraps of its reasoning before the answer
+    («thought…», «romb», «ised», «Badge{"number": 1}»). Only the very start of an answer is cleaned."""
+    if so_far.strip():
+        return text
+    t = text.lstrip()
+    low = t.lower()
+    i = low.find("thought", 0, 25)
+    if i != -1:
+        rest = t[i + 7:]
+        while rest.lower().startswith(("thought", " thought")):
+            rest = rest.lstrip()[7:]
+        return rest.lstrip()
+    if signed and t and len(t) <= 30 and ("{" in t or (" " not in t and all(ord(ch) < 128 for ch in t))):
+        return ""
+    return text
 
 
 def _status(e: Exception) -> int:
@@ -169,10 +181,13 @@ class Gemini:
                                 if not fc.id:
                                     fc.id = make_call_id()
                                 turn.calls.append({"id": fc.id, "name": fc.name, "args": dict(fc.args or {})})
-                            elif part.text and not part.thought and not looks_like_thought(part.text, turn.text):
+                            elif part.text and not part.thought:
+                                txt = clean_start(part.text, turn.text, bool(getattr(part, "thought_signature", None)))
+                                if not txt:
+                                    continue
                                 got_any = True
-                                turn.text += part.text
-                                yield {"type": "text", "text": part.text}
+                                turn.text += txt
+                                yield {"type": "text", "text": txt}
                 from google.genai import types
 
                 turn.raw = types.Content(role="model", parts=parts)

@@ -121,6 +121,17 @@ def _num(v):
     return v
 
 
+def fix_rows(headers: list, rows: list) -> list:
+    """Models sometimes send all cells as one flat list: cut it into rows of the header's width."""
+    n = max(1, len(headers))
+    if rows and all(not isinstance(r, list) for r in rows):
+        flat = list(rows)
+        if n > 1 and len(flat) % n == 0:
+            return [flat[i:i + n] for i in range(0, len(flat), n)]
+        return [[v] for v in flat]
+    return [r if isinstance(r, list) else [r] for r in rows]
+
+
 def build_spreadsheet(title: str, headers: list, rows: list, path: Path, totals: bool = False) -> Path:
     import openpyxl
     from openpyxl.styles import Font, PatternFill
@@ -156,10 +167,12 @@ def build_spreadsheet(title: str, headers: list, rows: list, path: Path, totals:
 @tool("make_spreadsheet", "Створити таблицю Excel (.xlsx) і відкрити. totals=true додає рядок «Разом» з формулами.",
       {"title": {"type": "string"},
        "headers": {"type": "array", "items": {"type": "string"}},
-       "rows": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
+       "rows": {"type": "array", "description": "рядки: кожен рядок окремий масив, напр. [[\"Їжа\", \"3000\"], [\"Проїзд\", \"800\"]]",
+                "items": {"type": "array", "items": {"type": "string"}}},
        "totals": {"type": "boolean"}},
       ["title", "headers", "rows"], level=SESSION, heavy=True, timeout=30)
 def make_spreadsheet(title: str, headers: list, rows: list, ctx: Context, totals: bool = False) -> str:
+    rows = fix_rows(headers, rows)
     p = build_spreadsheet(title, headers, rows, _out(title, "xlsx", ctx.cfg), totals)
     _open(p, ctx.extra.get("open_files", True))
     return f"таблиця готова ({len(rows)} рядків): {p}"

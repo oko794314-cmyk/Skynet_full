@@ -4,6 +4,7 @@ Plain Win32 through ctypes, no extra packages.
 """
 from __future__ import annotations
 
+import re
 import sys
 import time
 
@@ -44,6 +45,32 @@ VKEYS = {
 }
 SW = {"minimize": 6, "maximize": 3, "restore": 9}
 _minimized: list[int] = []  # what minimize_all hid, so restore_all can bring exactly that back
+
+
+# Windows that show keys, passwords or money: Skynet never focuses, clicks, types into or photographs them.
+SENSITIVE = re.compile(r"api[ _-]?keys?|ключ|\.env\b|passw|парол|token|secret|bitwarden|1password|keepass|"
+                       r"приват24|privat24|monobank|банк|bank|wallet|гаманець|seed", re.I)
+
+
+def is_sensitive(title: str) -> bool:
+    return bool(SENSITIVE.search(title or ""))
+
+
+def fg_title() -> str:
+    if not IS_WIN:
+        return ""
+    h = user32.GetForegroundWindow()
+    n = user32.GetWindowTextLengthW(h)
+    buf = ctypes.create_unicode_buffer(n + 1)
+    user32.GetWindowTextW(h, buf, n + 1)
+    return buf.value
+
+
+def guard_foreground() -> None:
+    t = fg_title()
+    if is_sensitive(t):
+        raise ToolError(f"на екрані особисте вікно «{t[:40]}» (ключі/паролі/гроші): його не чіпаю і не фотографую. "
+                        "Не відкривай його; для інтернету є web_search і browser_open.")
 
 
 def _need_win() -> None:
@@ -141,6 +168,11 @@ def wait_window(name: str, seconds: float = 8.0) -> tuple[int, str, str] | None:
 
 
 def focus(hwnd: int) -> None:
+    n = user32.GetWindowTextLengthW(hwnd)
+    buf = ctypes.create_unicode_buffer(n + 1)
+    user32.GetWindowTextW(hwnd, buf, n + 1)
+    if is_sensitive(buf.value):
+        raise ToolError(f"«{buf.value[:40]}» це особисте вікно (ключі/паролі/гроші), його не чіпаю")
     if user32.IsIconic(hwnd):
         user32.ShowWindow(hwnd, SW["restore"])
     # Windows only lets the foreground app take focus; any key tap lifts that lock.
@@ -312,5 +344,6 @@ def press_keys(keys: str, window: str = "") -> str:
         if not w:
             raise ToolError(f"не бачу вікна «{window}»")
         focus(w[0])
+    guard_foreground()
     _send([_key(k) for k in vks] + [_key(k, True) for k in reversed(vks)])
     return f"натиснув {keys}"

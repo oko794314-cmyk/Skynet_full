@@ -67,6 +67,10 @@ def to_real(x: float, y: float) -> tuple[int, int]:
 def screenshot() -> dict:
     if not IS_WIN and not _has_display():
         raise ToolError("немає екрана")
+    if IS_WIN:
+        from .windows import guard_foreground
+
+        guard_foreground()
     data, size, scale, left, top = grab()
     _state.update(scale=scale, size=size, left=left, top=top)
     return {"text": f"скрін {size[0]}x{size[1]} (координати для click у цих пікселях)", "image": data}
@@ -111,6 +115,9 @@ def ui_elements(window: str = "") -> str:
             focus(w[0])
             root = auto.ControlFromHandle(w[0])
         else:
+            from .windows import guard_foreground
+
+            guard_foreground()
             root = auto.GetForegroundControl()
         if root is None:
             raise ToolError("немає активного вікна")
@@ -203,6 +210,9 @@ def find_element(items: list[dict[str, Any]], n: int = 0, name: str = "") -> int
 def click_element(n: int = 0, name: str = "", button: str = "left", double: bool = False) -> str:
     if not IS_WIN:
         raise ToolError("працює лише на Windows")
+    from .windows import guard_foreground
+
+    guard_foreground()
     if not n and not name:
         raise ToolError("дай name або n")
     items = _state["elements"]
@@ -213,12 +223,34 @@ def click_element(n: int = 0, name: str = "", button: str = "left", double: bool
     return f"клікнув [{i + 1}] {it['kind']} «{it['name']}»"
 
 
+@tool("click_sequence", "Клікнути кілька елементів з ui_elements підряд за назвами, одним викликом (напр. кнопки калькулятора: [\"Один\", \"Два\", \"Пять\", \"Умножить на\", \"Восемь\", \"Равно\"]).",
+      {"names": {"type": "array", "items": {"type": "string"}}}, ["names"], level=SESSION, timeout=40)
+def click_sequence(names: list) -> str:
+    if not IS_WIN:
+        raise ToolError("працює лише на Windows")
+    from .windows import guard_foreground
+
+    guard_foreground()
+    items = _state["elements"]
+    done = []
+    for name in names[:40]:
+        i = find_element(items, 0, str(name))
+        it = items[i]
+        _mouse(it["x"], it["y"])
+        time.sleep(0.25)
+        done.append(it["name"])
+    return "клікнув: " + " → ".join(done)
+
+
 @tool("click", "Клікнути мишкою в точку (x, y) на останньому screenshot. button: left/right/middle, double: подвійний клік.",
       {"x": {"type": "number"}, "y": {"type": "number"}, "button": {"type": "string", "enum": ["left", "right", "middle"]},
        "double": {"type": "boolean"}}, ["x", "y"], level=SESSION, timeout=10)
 def click(x: float, y: float, button: str = "left", double: bool = False) -> str:
     if not IS_WIN:
         raise ToolError("працює лише на Windows")
+    from .windows import guard_foreground
+
+    guard_foreground()
     rx, ry = to_real(x, y)
     _mouse(rx, ry, button, double)
     time.sleep(0.4)
@@ -231,6 +263,9 @@ def click(x: float, y: float, button: str = "left", double: bool = False) -> str
 def drag(x1: float, y1: float, x2: float, y2: float) -> str:
     if not IS_WIN:
         raise ToolError("працює лише на Windows")
+    from .windows import guard_foreground
+
+    guard_foreground()
     import ctypes
 
     u = ctypes.windll.user32  # type: ignore[attr-defined]
@@ -263,6 +298,9 @@ def scroll(amount: int, x: float = -1, y: float = -1) -> str:
 def type_here(text: str, enter: bool = False) -> str:
     if not IS_WIN:
         raise ToolError("працює лише на Windows")
+    from .windows import guard_foreground
+
+    guard_foreground()
     from . import windows as w
 
     old = w._clip_get()

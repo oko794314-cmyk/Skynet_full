@@ -187,6 +187,8 @@ def _endpoint():
     from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume  # type: ignore
 
     dev = AudioUtilities.GetSpeakers()
+    if hasattr(dev, "EndpointVolume"):  # pycaw 2025+: a wrapper object with the interface ready
+        return dev.EndpointVolume
     iface = dev.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
     return cast(iface, POINTER(IAudioEndpointVolume))
 

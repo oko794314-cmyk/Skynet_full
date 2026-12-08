@@ -372,9 +372,12 @@ async def test_missing_model_falls_back_to_other():
 
 
 def test_thought_leak_filter():
-    assert llm.looks_like_thought("thought thought", "")
-    assert not llm.looks_like_thought("Привіт", "")
-    assert not llm.looks_like_thought("thought", "Я подумав")
+    assert llm.clean_start("thought thought", "") == ""
+    assert llm.clean_start("Sadathought45,11 грн", "") == "45,11 грн"
+    assert llm.clean_start("romb", "", signed=True) == ""
+    assert llm.clean_start('Badge{"number": 1}', "", signed=True) == ""
+    assert llm.clean_start("Привіт", "") == "Привіт"
+    assert llm.clean_start("thought", "Я подумав") == "thought"
 
 
 def test_ui_element_names_and_lookup():
@@ -409,3 +412,58 @@ async def test_old_tool_outputs_are_shortened():
     await a.handle("друге", emit)
     out = [m for m in a.history if m["role"] == "tool"][0]["results"][0]["output"]
     assert len(out) < 400 and out.endswith("(скорочено)")
+
+
+def test_tool_groups_keep_requests_small():
+    import json
+
+    core = agent_mod.tool_schemas(set())
+    names = {t["name"] for t in core}
+    assert "open_app" in names and "more_tools" in names and "browser_open" not in names and "make_presentation" not in names
+    assert len(json.dumps(core, ensure_ascii=False)) < 9000
+    assert "office" in agent_mod.pick_groups("зроби презентацію про космос", [])
+    hist = [{"role": "assistant", "calls": [{"name": "screenshot", "args": {}}]}]
+    assert "mouse" in agent_mod.pick_groups("далі", hist)
+
+
+async def test_more_tools_adds_group_mid_request():
+    fm = FakeModel([("more_tools", {"group": "office"}), "ok"])
+    seen = []
+    orig = fm.stream
+
+    async def spy(model, thinking, system, history, tools):
+        seen.append({t["name"] for t in tools})
+        async for e in orig(model, thinking, system, history, tools):
+            yield e
+    fm.stream = spy
+    a = agent_mod.Agent(lambda cfg: fm)
+    ev, emit = collect()
+    await a.handle("привіт", emit)
+    assert "make_presentation" not in seen[0] and "make_presentation" in seen[1]
+
+
+def test_flat_spreadsheet_rows_are_fixed():
+    assert office.fix_rows(["Що", "Сума"], ["Їжа", "3000", "Проїзд", "800"]) == [["Їжа", "3000"], ["Проїзд", "800"]]
+    assert office.fix_rows(["Що", "Сума"], [["Їжа", "3000"]]) == [["Їжа", "3000"]]
+
+
+def test_sensitive_windows():
+    from skynet.tools import windows
+
+    for t in ("API keys · Coarena — Google Chrome", ".env — Блокнот", "Приват24", "Bitwarden", "Менеджер паролів"):
+        assert windows.is_sensitive(t), t
+    for t in ("Калькулятор", "Без имени — Блокнот", "YouTube — Google Chrome", "Скайнет Лаб"):
+        assert not windows.is_sensitive(t), t
+
+
+async def test_web_search_falls_back_to_duckduckgo(monkeypatch):
+    import httpx
+    from skynet.tools import web
+
+    page = ('<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fminfin.com.ua%2F&rut=x">Курс долара</a>'
+            '<a class="result__snippet" href="x">Долар 41,50 грн</a>')
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(lambda r: httpx.Response(200, text=page)), **kw))
+    ctx = base.Context(cfg={"perplexity_key": "", "gemini_key": ""})
+    out = await web.web_search("курс долара", ctx)
+    assert "41,50" in out and "minfin.com.ua" in out

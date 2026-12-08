@@ -41,7 +41,31 @@ async def web_search(query: str, ctx: Context) -> str:
             pass  # fall back to Google through Gemini
     from .. import llm
 
-    return await llm.grounded_search(ctx.cfg, query)
+    if ctx.cfg.get("gemini_key"):
+        try:
+            return await llm.grounded_search(ctx.cfg, query)
+        except ToolError:
+            pass  # free Google-search quota runs out fast: fall back to DuckDuckGo
+    return await duckduckgo(query)
+
+
+async def duckduckgo(query: str) -> str:
+    """Free search without keys: top results with their snippets."""
+    async with httpx.AsyncClient(timeout=15, follow_redirects=True, headers={"User-Agent": UA}) as c:
+        r = await c.post("https://html.duckduckgo.com/html/", data={"q": query, "kl": "ua-uk"})
+    if r.status_code != 200:
+        raise ToolError(f"пошук недоступний ({r.status_code})")
+    blocks = re.findall(r'(?s)<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>.*?class="result__snippet"[^>]*>(.*?)</', r.text)
+    out = []
+    for href, title, snip in blocks[:6]:
+        m = re.search(r"uddg=([^&]+)", href)
+        from urllib.parse import unquote
+
+        url = unquote(m.group(1)) if m else href
+        out.append(f"• {html_to_text(title)}: {html_to_text(snip)} ({url})")
+    if not out:
+        raise ToolError("пошук нічого не дав")
+    return "Результати пошуку (DuckDuckGo):\n" + "\n".join(out)
 
 
 def html_to_text(raw: str) -> str:
