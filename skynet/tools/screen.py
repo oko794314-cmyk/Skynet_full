@@ -80,6 +80,11 @@ def _has_display() -> bool:
 
 # ---- UI Automation: the window's controls as text ------------------------------
 
+def clean_name(name: str) -> str:
+    """Drop icon-font glyphs (private use area): they read as empty boxes to the model."""
+    name = "".join(ch for ch in name if not 0xE000 <= ord(ch) <= 0xF8FF)
+    return " ".join(name.split())
+
 CLICKABLE = {"ButtonControl", "MenuItemControl", "ListItemControl", "TabItemControl", "HyperlinkControl",
              "CheckBoxControl", "RadioButtonControl", "ComboBoxControl", "TreeItemControl", "EditControl",
              "SplitButtonControl", "DocumentControl"}
@@ -132,9 +137,11 @@ def ui_elements(window: str = "") -> str:
                 r = ctrl.BoundingRectangle
                 if r.width() < 3 or r.height() < 3 or ctrl.IsOffscreen:
                     continue
-                name = (ctrl.Name or "").strip().replace("\n", " ")
+                name = clean_name(ctrl.Name or "")
                 if not name and t != "EditControl":
                     continue
+                if t == "TextControl" and items and items[-1]["kind"] != "текст" and name in items[-1]["name"]:
+                    continue  # a button's own caption: already shown with the button
                 value = ""
                 if t == "EditControl":
                     try:
@@ -171,19 +178,36 @@ def _mouse(x: int, y: int, button: str = "left", double: bool = False) -> None:
         time.sleep(0.06)
 
 
-@tool("click_element", "Клікнути елемент за номером з ui_elements.",
-      {"n": {"type": "integer"}, "button": {"type": "string", "enum": ["left", "right"]}, "double": {"type": "boolean"}},
-      ["n"], level=SESSION, timeout=10)
-def click_element(n: int, button: str = "left", double: bool = False) -> str:
-    if not IS_WIN:
-        raise ToolError("працює лише на Windows")
-    items = _state["elements"]
+def find_element(items: list[dict[str, Any]], n: int = 0, name: str = "") -> int:
+    """Index of the element by number, or by its name (exact first, then contains)."""
+    if name:
+        want = name.lower().strip()
+        for pred in (lambda x: x == want, lambda x: x.startswith(want), lambda x: want in x):
+            hits = [i for i, it in enumerate(items) if pred(it["name"].lower()) and it["kind"] != "текст"] or \
+                   [i for i, it in enumerate(items) if pred(it["name"].lower())]
+            if hits:
+                return hits[0]
+        raise ToolError(f"немає елемента «{name}», зроби ui_elements ще раз")
     if not 1 <= n <= len(items):
         raise ToolError("немає такого номера, зроби ui_elements ще раз")
-    it = items[n - 1]
+    return n - 1
+
+
+@tool("click_element", "Клікнути елемент з ui_elements: за назвою (name, надійніше) або номером (n).",
+      {"name": {"type": "string", "description": "назва елемента, напр. «Два», «Умножить на», «OK»"},
+       "n": {"type": "integer"}, "button": {"type": "string", "enum": ["left", "right"]}, "double": {"type": "boolean"}},
+      [], level=SESSION, timeout=10)
+def click_element(n: int = 0, name: str = "", button: str = "left", double: bool = False) -> str:
+    if not IS_WIN:
+        raise ToolError("працює лише на Windows")
+    if not n and not name:
+        raise ToolError("дай name або n")
+    items = _state["elements"]
+    i = find_element(items, n, name)
+    it = items[i]
     _mouse(it["x"], it["y"], button, double)
-    time.sleep(0.4)
-    return f"клікнув [{n}] {it['kind']} «{it['name']}»"
+    time.sleep(0.35)
+    return f"клікнув [{i + 1}] {it['kind']} «{it['name']}»"
 
 
 @tool("click", "Клікнути мишкою в точку (x, y) на останньому screenshot. button: left/right/middle, double: подвійний клік.",

@@ -375,3 +375,16 @@ def test_thought_leak_filter():
     assert llm.looks_like_thought("thought thought", "")
     assert not llm.looks_like_thought("Привіт", "")
     assert not llm.looks_like_thought("thought", "Я подумав")
+
+
+def test_ui_element_names_and_lookup():
+    from skynet.tools import screen
+
+    assert screen.clean_name("") == "" and screen.clean_name(" Два \n") == "Два"
+    items = [{"name": "Калькулятор", "kind": "текст"}, {"name": "Два", "kind": "кнопка"},
+             {"name": "Двадцять", "kind": "кнопка"}, {"name": "Умножить на", "kind": "кнопка"}]
+    assert screen.find_element(items, name="два") == 1
+    assert screen.find_element(items, name="умножить") == 3
+    assert screen.find_element(items, n=3) == 2
+    with pytest.raises(base.ToolError):
+        screen.find_element(items, name="сім")
