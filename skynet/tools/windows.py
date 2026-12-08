@@ -43,6 +43,7 @@ VKEYS = {
     "pageup": 0x21, "pagedown": 0x22, "printscreen": 0x2C, **{f"f{i}": 0x6F + i for i in range(1, 13)},
 }
 SW = {"minimize": 6, "maximize": 3, "restore": 9}
+_minimized: list[int] = []  # what minimize_all hid, so restore_all can bring exactly that back
 
 
 def _need_win() -> None:
@@ -92,7 +93,24 @@ def windows() -> list[tuple[int, str, str]]:
         return True
 
     user32.EnumWindows(cb, 0)
-    return [w for w in out if w[1] != "Program Manager"]
+    seen: set[str] = set()
+    clean = []
+    for w in out:
+        if is_junk(w[1], w[2]) or w[1] in seen:
+            continue
+        seen.add(w[1])
+        clean.append(w)
+    return clean
+
+
+JUNK_TITLES = ("program manager", "интерфейс ввода windows", "інтерфейс введення windows", "windows input experience",
+               "nvidia geforce overlay", "microsoft text input application", "default ime", "msctfime ui")
+JUNK_PROCS = ("textinputhost.exe", "nvidia overlay.exe", "shellexperiencehost.exe", "searchhost.exe",
+              "startmenuexperiencehost.exe", "lockapp.exe")
+
+
+def is_junk(title: str, pname: str) -> bool:
+    return title.strip().lower() in JUNK_TITLES or pname.lower() in JUNK_PROCS
 
 
 def match_window(name: str, wins: list[tuple[int, str, str]]) -> tuple[int, str, str] | None:
@@ -100,14 +118,17 @@ def match_window(name: str, wins: list[tuple[int, str, str]]) -> tuple[int, str,
     keys = {want, want.translate(_TRANSLIT)}
     # Windows' own names for common built-ins
     extra = {"notepad": ["блокнот", "notepad"], "calculator": ["калькулятор", "calculator"],
-             "chrome": ["chrome"], "explorer": ["провідник", "explorer"], "task manager": ["диспетчер задач", "task manager"]}
+             "chrome": ["chrome"], "explorer": ["провідник", "проводник", "explorer"], "task manager": ["диспетчер задач", "task manager"]}
     for k in list(keys):
         keys.update(extra.get(k, []))
+    hits = []
     for h, title, pname in wins:
         t, p = title.lower(), pname.lower().removesuffix(".exe")
         if any(k and (k in t or k == p or p.startswith(k.replace(" ", ""))) for k in keys):
-            return h, title, pname
-    return None
+            hits.append((h, title, pname))
+    # a fresh, unsaved window first (that is the one just opened), then the topmost one
+    fresh = [w for w in hits if any(x in w[1].lower() for x in NEW_DOC)]
+    return (fresh or hits or [None])[0]
 
 
 def wait_window(name: str, seconds: float = 8.0) -> tuple[int, str, str] | None:
@@ -122,8 +143,9 @@ def wait_window(name: str, seconds: float = 8.0) -> tuple[int, str, str] | None:
 def focus(hwnd: int) -> None:
     if user32.IsIconic(hwnd):
         user32.ShowWindow(hwnd, SW["restore"])
-    # Windows only lets the foreground app take focus: a tap of Alt lifts that lock.
-    _send([_key(VKEYS["alt"]), _key(VKEYS["alt"], True)])
+    # Windows only lets the foreground app take focus; any key tap lifts that lock.
+    # F24 and not Alt: Alt switches Win11 Notepad into its menu, and the typed letters become shortcuts.
+    _send([_key(0x87), _key(0x87, True)])
     user32.SetForegroundWindow(hwnd)
     user32.BringWindowToTop(hwnd)
     time.sleep(0.25)
@@ -143,14 +165,25 @@ def window(action: str, name: str = "") -> str:
     _need_win()
     if action in ("minimize_all", "restore_all"):
         # Win+D toggles the desktop; Win+M / Win+Shift+M is the explicit pair.
-        keys = [VKEYS["win"], 0x4D] if action == "minimize_all" else [VKEYS["win"], VKEYS["shift"], 0x4D]
-        _send([_key(k) for k in keys] + [_key(k, True) for k in reversed(keys)])
-        time.sleep(0.3)
+        keys = [VKEYS["win"], 0x4D]
         if action == "minimize_all":
-            for h, _, _ in windows():  # Win+M skips some windows: finish the rest by hand
+            _minimized.clear()
+            for h, _, _ in windows():
+                if not user32.IsIconic(h):
+                    _minimized.append(h)
+            _send([_key(k) for k in keys] + [_key(k, True) for k in reversed(keys)])
+            time.sleep(0.3)
+            for h in _minimized:  # Win+M skips some windows: finish the rest by hand
                 if not user32.IsIconic(h):
                     user32.ShowWindow(h, SW["minimize"])
-        return "усі вікна згорнуто" if action == "minimize_all" else "вікна повернуто"
+            return f"згорнуто вікон: {len(_minimized)}"
+        restored = 0
+        for h in reversed(_minimized):
+            if user32.IsWindow(h) and user32.IsIconic(h):
+                user32.ShowWindow(h, SW["restore"])
+                restored += 1
+        _minimized.clear()
+        return f"повернуто вікон: {restored}"
     if not name:
         raise ToolError("скажи, яке вікно")
     w = wait_window(name, 3)
@@ -166,6 +199,62 @@ def window(action: str, name: str = "") -> str:
     return f"{action}: {title}"
 
 
+NEW_DOC = ("без имени", "без імені", "untitled", "безымянный", "новий документ", "new document")
+
+
+def _clip_get() -> str | None:
+    CF_UNICODETEXT = 13
+    if not user32.OpenClipboard(0):
+        return None
+    try:
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        user32.GetClipboardData.restype = ctypes.c_void_p
+        h = user32.GetClipboardData(CF_UNICODETEXT)
+        if not h:
+            return None
+        ptr = kernel32.GlobalLock(ctypes.c_void_p(h))
+        try:
+            return ctypes.wstring_at(ptr) if ptr else None
+        finally:
+            kernel32.GlobalUnlock(ctypes.c_void_p(h))
+    finally:
+        user32.CloseClipboard()
+
+
+def _clip_set(text: str) -> bool:
+    CF_UNICODETEXT, GMEM_MOVEABLE = 13, 0x0002
+    data = (text + "\0").encode("utf-16-le")
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    for _ in range(10):
+        if user32.OpenClipboard(0):
+            break
+        time.sleep(0.05)
+    else:
+        return False
+    try:
+        user32.EmptyClipboard()
+        h = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+        ptr = kernel32.GlobalLock(ctypes.c_void_p(h))
+        ctypes.memmove(ptr, data, len(data))
+        kernel32.GlobalUnlock(ctypes.c_void_p(h))
+        user32.SetClipboardData.argtypes = [wintypes.UINT, ctypes.c_void_p]
+        return bool(user32.SetClipboardData(CF_UNICODETEXT, ctypes.c_void_p(h)))
+    finally:
+        user32.CloseClipboard()
+
+
+def _title(h: int) -> str:
+    n = user32.GetWindowTextLengthW(h)
+    buf = ctypes.create_unicode_buffer(n + 1)
+    user32.GetWindowTextW(h, buf, n + 1)
+    return buf.value
+
+
+def _combo(*vks: int) -> None:
+    _send([_key(k) for k in vks] + [_key(k, True) for k in reversed(vks)])
+
+
 @tool("type_text", "Надрукувати текст у вікно програми (напр. Блокнот). Чекає, поки вікно відкриється. enter=true натискає Enter в кінці.",
       {"text": {"type": "string"}, "window": {"type": "string", "description": "назва програми/вікна, куди друкувати"},
        "enter": {"type": "boolean"}}, ["text", "window"], level=SESSION, timeout=30)
@@ -174,30 +263,36 @@ def type_text(text: str, window: str, enter: bool = False) -> str:
     w = wait_window(window, 10)
     if not w:
         raise ToolError(f"не бачу вікна «{window}», спершу відкрий програму")
-    h, title, _ = w
+    h, title, pname = w
     focus(h)
     if user32.GetForegroundWindow() != h:
         time.sleep(0.4)
         focus(h)
         if user32.GetForegroundWindow() != h:
             raise ToolError(f"не вдалось перейти у вікно «{title}», текст не друкував")
-    batch = []
-    for ch in text.replace("\r\n", "\n"):
-        if ch == "\n":
-            batch += [_key(VKEYS["enter"]), _key(VKEYS["enter"], True)]
-            continue
-        b = ch.encode("utf-16-le")
-        for i in range(0, len(b), 2):
-            code = int.from_bytes(b[i:i + 2], "little")
-            batch += [_uni(code), _uni(code, True)]
-    if enter:
-        batch += [_key(VKEYS["enter"]), _key(VKEYS["enter"], True)]
-    for i in range(0, len(batch), 200):
+    # Never write into someone's saved file: in Notepad open a fresh tab first.
+    if pname.lower().startswith("notepad") and not any(x in title.lower() for x in NEW_DOC):
+        _combo(VKEYS["ctrl"], ord("N"))
+        time.sleep(0.6)
+        h = user32.GetForegroundWindow()
+        if not any(x in _title(h).lower() for x in NEW_DOC):
+            raise ToolError("не вдалось відкрити нову вкладку Блокнота, текст не друкував")
+    # Paste through the clipboard: letter-by-letter typing loses characters in Win11 apps.
+    old = _clip_get()
+    if not _clip_set(text.replace("\r\n", "\n").replace("\n", "\r\n")):
+        raise ToolError("буфер обміну зайнятий, спробуй ще раз")
+    try:
         if user32.GetForegroundWindow() != h:
-            raise ToolError("вікно змінилось, зупинив друк")
-        _send(batch[i:i + 200])
-        time.sleep(0.02)
-    return f"надрукував {len(text)} символів у «{title}»"
+            raise ToolError("вікно змінилось, текст не друкував")
+        _combo(VKEYS["ctrl"], ord("V"))
+        time.sleep(0.25)
+        if enter:
+            _combo(VKEYS["enter"])
+    finally:
+        time.sleep(0.1)
+        if old is not None:
+            _clip_set(old)
+    return f"надрукував {len(text)} символів у «{_title(h) or title}»"
 
 
 @tool("press_keys", "Натиснути комбінацію клавіш, напр. 'ctrl+s', 'alt+tab', 'win+d', 'ctrl+shift+esc'. window: куди (необов'язково).",

@@ -266,3 +266,13 @@ def test_window_matching():
     assert windows.match_window("калькулятор", wins)[0] == 3
     assert windows.match_window("хром", wins)[0] == 4
     assert windows.match_window("телеграм", wins) is None
+
+
+def test_window_prefers_fresh_document_and_skips_junk():
+    from skynet.tools import windows
+
+    wins = [(1, ".env — Блокнот", "Notepad.exe"), (2, "Без имени — Блокнот", "Notepad.exe")]
+    assert windows.match_window("блокнот", wins)[0] == 2
+    assert windows.is_junk("Интерфейс ввода Windows", "TextInputHost.exe")
+    assert windows.is_junk("NVIDIA GeForce Overlay", "NVIDIA Overlay.exe")
+    assert not windows.is_junk("Калькулятор", "ApplicationFrameHost.exe")

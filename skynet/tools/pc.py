@@ -74,10 +74,12 @@ def _start_apps() -> dict[str, str]:
     if not IS_WIN:
         return {}
     try:
+        # Without UTF-8 output, Cyrillic names («Калькулятор», «Блокнот») arrive garbled.
         out = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", "Get-StartApps | ConvertTo-Json -Compress"],
-            capture_output=True, text=True, timeout=8, creationflags=0x08000000,
-        ).stdout
+            ["powershell", "-NoProfile", "-Command",
+             "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | ConvertTo-Json -Compress"],
+            capture_output=True, timeout=8, creationflags=0x08000000,
+        ).stdout.decode("utf-8", errors="replace")
         items = json.loads(out or "[]")
         if isinstance(items, dict):
             items = [items]
