@@ -7,7 +7,6 @@ import os
 import subprocess
 import sys
 import time
-import webbrowser
 from pathlib import Path
 
 from .base import FREE, SESSION, ToolError, tool
@@ -228,10 +227,11 @@ def media_key(action: str) -> str:
     return f"натиснув {action}"
 
 
-@tool("open_url", "Відкрити посилання в звичайному браузері людини.",
-      {"url": {"type": "string"}}, ["url"], level=FREE, timeout=10)
-def open_url(url: str) -> str:
-    if not url.startswith(("http://", "https://")):
-        url = "https://" + url
-    webbrowser.open(url)
-    return f"відкрито {url}"
+@tool("open_url", "Відкрити сайт людині в браузері Скайнета (не в її особистому браузері). Щоб прочитати сторінку самому, краще fetch_page.",
+      {"url": {"type": "string"}}, ["url"], level=FREE, timeout=30)
+async def open_url(url: str) -> str:
+    # Never the person's own browser: it holds their logins, keys and open tabs.
+    from . import browser
+
+    p = await browser.goto(url)
+    return f"відкрито {p.url}"

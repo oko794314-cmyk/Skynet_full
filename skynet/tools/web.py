@@ -46,14 +46,29 @@ async def web_search(query: str, ctx: Context) -> str:
             return await llm.grounded_search(ctx.cfg, query)
         except ToolError:
             pass  # free Google-search quota runs out fast: fall back to DuckDuckGo
-    return await duckduckgo(query)
+    try:
+        return await duckduckgo(query)
+    except (ToolError, httpx.HTTPError):
+        return await bing(query)
+
+
+async def bing(query: str) -> str:
+    from urllib.parse import quote_plus
+
+    async with httpx.AsyncClient(timeout=15, follow_redirects=True, headers={"User-Agent": UA, "Accept-Language": "uk,en;q=0.8"}) as c:
+        r = await c.get(f"https://www.bing.com/search?q={quote_plus(query)}&setlang=uk")
+    blocks = re.findall(r'(?s)<li class="b_algo".*?<h2[^>]*><a[^>]+href="([^"]+)"[^>]*>(.*?)</a>.*?<p[^>]*>(.*?)</p>', r.text)
+    if not blocks:
+        raise ToolError("пошук зараз недоступний (Google, DuckDuckGo і Bing не відповіли)")
+    return "Результати пошуку (Bing):\n" + "\n".join(
+        f"• {html_to_text(t)}: {html_to_text(sn)} ({u})" for u, t, sn in blocks[:6])
 
 
 async def duckduckgo(query: str) -> str:
     """Free search without keys: top results with their snippets."""
     async with httpx.AsyncClient(timeout=15, follow_redirects=True, headers={"User-Agent": UA}) as c:
         r = await c.post("https://html.duckduckgo.com/html/", data={"q": query, "kl": "ua-uk"})
-    if r.status_code != 200:
+    if r.status_code != 200:  # 202 = DuckDuckGo's bot check
         raise ToolError(f"пошук недоступний ({r.status_code})")
     blocks = re.findall(r'(?s)<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>.*?class="result__snippet"[^>]*>(.*?)</', r.text)
     out = []

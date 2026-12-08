@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from typing import Any
 
 from .. import config
@@ -243,38 +244,135 @@ async def is_playing(p) -> bool:
     return False
 
 
-async def play_fullscreen(p, settle: float = 2.0) -> str:
-    """Find the biggest player on the page, make it fill the screen and start it."""
-    found = False
+AD_HOSTS = re.compile(r"quickcore|doubleclick|googlesyndication|adservice|adsystem|/ads?/|banner|popads|onclick|adfox|yandex\.ru/ads", re.I)
+SKIP_TEXT = re.compile(r"^\s*(пропустити|пропустить|skip)(\s+(рекламу|ad|ads))?\s*[›»>]*\s*$", re.I)
+STYLE_FILL_JS = r"""
+(el) => {
+  el.setAttribute('allow', (el.getAttribute('allow') || '') + '; autoplay; fullscreen');
+  Object.assign(el.style, {position: 'fixed', left: '0', top: '0', width: '100vw', height: '100vh',
+    zIndex: '2147483647', background: '#000', margin: '0', border: '0', maxWidth: 'none', maxHeight: 'none'});
+  document.documentElement.style.overflow = 'hidden';
+}
+"""
+VIDEOS_JS = "() => Array.from(document.querySelectorAll('video')).map(v => ({p: !v.paused && v.currentTime > 0, d: v.duration}))"
+
+
+def _subtree(fr) -> list:
+    out = [fr]
+    for c in fr.child_frames:
+        out += _subtree(c)
+    return out
+
+
+async def _videos(frames) -> list[dict]:
+    vids = []
+    for fr in frames:
+        try:
+            vids += await asyncio.wait_for(fr.evaluate(VIDEOS_JS), 2)
+        except Exception:
+            continue
+    return vids
+
+
+async def find_player(p):
+    """The player: the biggest top-level iframe with a video inside (shadow DOM included,
+    because frames are found through Playwright, not querySelector). Full-screen ad overlays are hidden.
+    Returns (element handle, frames of the player) or (None, [])."""
+    vw, vh = await p.evaluate("[innerWidth, innerHeight]")
+    best, best_score, best_frames = None, 0.0, []
+    for fr in p.main_frame.child_frames:
+        try:
+            el = await fr.frame_element()
+            box = await el.bounding_box()
+        except Exception:
+            continue
+        if not box or box["width"] < 250 or box["height"] < 140:
+            continue
+        if AD_HOSTS.search(fr.url or "") or (box["width"] >= 0.95 * vw and box["height"] >= 0.95 * vh and box["x"] <= 2 and box["y"] <= 2):
+            try:
+                await el.evaluate("(e) => { e.style.display = 'none'; }")  # an ad layer over the page: clicks on it open pop-ups
+            except Exception:
+                pass
+            continue
+        frames = _subtree(fr)
+        has_video = bool(await _videos(frames))
+        score = box["width"] * box["height"] + (1e7 if has_video else 0)
+        if score > best_score:
+            best, best_score, best_frames = el, score, frames
+    return best, best_frames
+
+
+def film_playing(vids: list[dict]) -> bool:
+    """A film, not a pre-roll ad: ads are short clips, films are long or live streams."""
+    import math
+
+    return any(v["p"] and (v["d"] is None or not isinstance(v["d"], (int, float)) or math.isinf(v["d"])
+                           or math.isnan(v["d"]) or v["d"] > 300) for v in vids)
+
+
+async def _click_skip(frames) -> bool:
+    for fr in frames:
+        try:
+            loc = fr.get_by_text(SKIP_TEXT)
+            n = await loc.count()
+            for i in range(min(n, 3)):
+                item = loc.nth(i)
+                if await item.is_visible():
+                    await item.click(timeout=2000)
+                    return True
+        except Exception:
+            continue
+    return False
+
+
+async def play_fullscreen(p, settle: float = 2.0, wait_ads: float = 45.0) -> str:
+    """Find the player, make it fill the screen, start it, wait out or skip a pre-roll ad."""
+    el, frames = None, []
     for _ in range(6):
+        el, frames = await find_player(p)
+        if el:
+            break
+        await asyncio.sleep(1.0)
+    if el is None:
+        # a plain video in the page itself
         try:
             found = await p.evaluate(BIGGEST_PLAYER_JS)
         except Exception:
             found = False
-        if found:
-            break
-        await asyncio.sleep(1.0)
-    if not found:
-        raise ToolError("на сторінці не знайшов плеєра")
-    await p.evaluate(FILL_JS, None)
+        if not found:
+            raise ToolError("на сторінці не знайшов плеєра")
+        await p.evaluate(FILL_JS, None)
+        frames = [p.main_frame]
+    else:
+        await el.evaluate(STYLE_FILL_JS)
     await window_state(p, "fullscreen")
     await asyncio.sleep(settle)
     vw = await p.evaluate("[innerWidth, innerHeight]")
     cx, cy = vw[0] / 2, vw[1] / 2
-    for attempt in range(4):
-        if await is_playing(p):
-            return "грає на весь екран"
-        await p.mouse.click(cx, cy)  # a real click: players accept it as the user's gesture
-        await asyncio.sleep(2.5)
-        if attempt == 1:
-            for fr in p.frames:  # some players hide the video behind a poster: start it directly
-                try:
-                    await fr.evaluate("() => { const v = document.querySelector('video'); if (v) { v.muted = false; v.play(); } }")
-                except Exception:
-                    pass
-    if await is_playing(p):
+    clicks, saw_ad = 0, False
+    deadline = asyncio.get_running_loop().time() + wait_ads
+    last_action = 0.0
+    while asyncio.get_running_loop().time() < deadline:
+        vids = await _videos(frames)
+        if film_playing(vids):
+            return "грає на весь екран" + (" (рекламу пропустив)" if saw_ad else "")
+        ad_playing = any(v["p"] for v in vids)
+        saw_ad = saw_ad or ad_playing
+        if await _click_skip(frames):
+            saw_ad = True
+            last_action = asyncio.get_running_loop().time()
+            await asyncio.sleep(1.5)
+            continue
+        now = asyncio.get_running_loop().time()
+        # Click only when nothing plays: a click during the ad opens the advertiser's page.
+        if not ad_playing and clicks < 3 and now - last_action > 5:
+            await p.mouse.click(cx, cy)
+            clicks += 1
+            last_action = now
+        await asyncio.sleep(1.5)
+    if film_playing(await _videos(frames)):
         return "грає на весь екран"
-    return "плеєр розгорнуто на весь екран, але не бачу, що відео пішло (може, реклама або вибір серії)"
+    return "плеєр розгорнуто на весь екран, але фільм не пішов (реклама не закінчилась або треба вибрати серію)"
 
 
 @tool("video_fullscreen", "Розгорнути відео на поточній сторінці браузера Скайнета на весь екран і запустити.",

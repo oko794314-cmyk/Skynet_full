@@ -120,7 +120,7 @@ async def find_on_site(site: str, title: str) -> str:
       {"title": {"type": "string", "description": "назва фільму чи серіалу"},
        "season": {"type": "integer"}, "episode": {"type": "integer"},
        "site": {"type": "string", "description": "інший сайт, якщо людина назвала"}},
-      ["title"], timeout=90)
+      ["title"], timeout=120)
 async def play_film(title: str, ctx: Context, season: int = 0, episode: int = 0, site: str = "") -> str:
     site = site or ctx.cfg.get("film_site") or "uaserials.com"
     browser.block_popups = True

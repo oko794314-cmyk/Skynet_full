@@ -109,7 +109,7 @@ def make_presentation(title: str, slides: list, ctx: Context, subtitle: str = ""
         raise ToolError("потрібен список слайдів")
     p = build_presentation(title, slides, _out(title, "pptx", ctx.cfg), subtitle)
     _open(p, ctx.extra.get("open_files", True))
-    return f"презентація готова ({len(slides) + 1} слайдів): {p}"
+    return f"презентація збережена ({len(slides) + 1} слайдів): {p}. Відкриття запущено; чи відкрилась, не перевірено."
 
 
 def _num(v):
@@ -175,7 +175,7 @@ def make_spreadsheet(title: str, headers: list, rows: list, ctx: Context, totals
     rows = fix_rows(headers, rows)
     p = build_spreadsheet(title, headers, rows, _out(title, "xlsx", ctx.cfg), totals)
     _open(p, ctx.extra.get("open_files", True))
-    return f"таблиця готова ({len(rows)} рядків): {p}"
+    return f"таблиця збережена ({len(rows)} рядків): {p}. Відкриття запущено; чи відкрилась, не перевірено."
 
 
 def build_document(title: str, body: str, path: Path) -> Path:
@@ -208,4 +208,4 @@ def build_document(title: str, body: str, path: Path) -> Path:
 def make_document(title: str, text: str, ctx: Context) -> str:
     p = build_document(title, text, _out(title, "docx", ctx.cfg))
     _open(p, ctx.extra.get("open_files", True))
-    return f"документ готовий: {p}"
+    return f"документ збережено: {p}. Відкриття запущено; чи відкрилась, не перевірено."
