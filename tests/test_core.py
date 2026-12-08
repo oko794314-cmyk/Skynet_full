@@ -1,0 +1,245 @@
+import asyncio
+import os
+import tempfile
+
+import pytest
+
+os.environ["SKYNET_HOME"] = tempfile.mkdtemp()
+
+from skynet import agent as agent_mod, config, llm, protocols  # noqa: E402
+from skynet.tools import base, media, office, pc  # noqa: E402
+
+
+# ---- a fake model that replays a script -------------------------------------
+
+class FakeModel:
+    def __init__(self, script):
+        self.script = list(script)
+        self.calls = []
+
+    async def stream(self, model, thinking, system, history, tools):
+        self.calls.append((model, thinking, len(history)))
+        step = self.script.pop(0)
+        if isinstance(step, Exception):
+            raise step
+        turn = llm.Turn(model=model)
+        if isinstance(step, str):
+            for w in step.split(" "):
+                turn.text += w + " "
+                yield {"type": "text", "text": w + " "}
+        else:
+            turn.calls = [{"id": "c1", "name": step[0], "args": step[1]}]
+        from google.genai import types
+
+        parts = [types.Part(text=turn.text)] if turn.text else [
+            types.Part(function_call=types.FunctionCall(id=c["id"], name=c["name"], args=c["args"])) for c in turn.calls]
+        turn.content = types.Content(role="model", parts=parts)
+        yield {"type": "done", "turn": turn}
+
+
+def collect():
+    events = []
+
+    async def emit(ev):
+        events.append(ev)
+    return events, emit
+
+
+@base.tool("echo_test", "test", {"x": {"type": "string"}}, ["x"])
+def echo_test(x: str) -> str:
+    return "echo " + x
+
+
+@base.tool("heavy_test", "test", {}, [], heavy=True)
+def heavy_test() -> str:
+    return "ok"
+
+
+@base.tool("session_test", "test", {}, [], level=base.SESSION)
+def session_test() -> str:
+    return "changed"
+
+
+@base.tool("slow_test", "test", {}, [], timeout=0.2)
+async def slow_test() -> str:
+    await asyncio.sleep(5)
+    return "never"
+
+
+async def test_hi_is_one_model_call_with_minimal_thinking():
+    fm = FakeModel(["Привіт! Чим допомогти?"])
+    a = agent_mod.Agent(lambda cfg: fm)
+    ev, emit = collect()
+    await a.handle("привіт", emit)
+    assert fm.calls == [(config.DEFAULTS["chat_model"], "minimal", 1)]
+    assert "".join(e["text"] for e in ev if e["type"] == "text").strip() == "Привіт! Чим допомогти?"
+    assert ev[-1]["type"] == "end"
+
+
+async def test_tool_loop_and_switch_to_task_model_after_heavy_tool():
+    fm = FakeModel([("heavy_test", {}), ("echo_test", {"x": "a"}), "Готово"])
+    a = agent_mod.Agent(lambda cfg: fm)
+    ev, emit = collect()
+    await a.handle("зроби щось велике", emit)
+    models = [c[0] for c in fm.calls]
+    assert models == [config.DEFAULTS["chat_model"], config.DEFAULTS["task_model"], config.DEFAULTS["task_model"]]
+    done = [e for e in ev if e["type"] == "step_done"]
+    assert [d["ok"] for d in done] == [True, True]
+    assert done[1]["result"] == "echo a"
+
+
+async def test_bad_args_and_unknown_tool_are_reported_not_crashing():
+    fm = FakeModel([("echo_test", {}), ("nope", {}), "ок"])
+    a = agent_mod.Agent(lambda cfg: fm)
+    ev, emit = collect()
+    await a.handle("тест", emit)
+    done = [e for e in ev if e["type"] == "step_done"]
+    assert not done[0]["ok"] and "не вистачає" in done[0]["result"]
+    assert not done[1]["ok"]
+
+
+async def test_tool_timeout():
+    fm = FakeModel([("slow_test", {}), "ок"])
+    a = agent_mod.Agent(lambda cfg: fm)
+    ev, emit = collect()
+    await a.handle("тест", emit)
+    done = [e for e in ev if e["type"] == "step_done"][0]
+    assert not done["ok"] and "не встиг" in done["result"]
+
+
+async def test_session_permission_asks_once():
+    fm = FakeModel([("session_test", {}), ("session_test", {}), "ок"])
+    a = agent_mod.Agent(lambda cfg: fm)
+    ev = []
+
+    async def emit(e):
+        ev.append(e)
+        if e["type"] == "approve":
+            a.answer(e["id"], "session")
+    await a.handle("тест", emit)
+    assert len([e for e in ev if e["type"] == "approve"]) == 1
+    assert all(e["ok"] for e in ev if e["type"] == "step_done")
+
+
+async def test_denied_permission():
+    fm = FakeModel([("session_test", {}), "добре"])
+    a = agent_mod.Agent(lambda cfg: fm)
+    ev = []
+
+    async def emit(e):
+        ev.append(e)
+        if e["type"] == "approve":
+            a.answer(e["id"], "no")
+    await a.handle("тест", emit)
+    d = [e for e in ev if e["type"] == "step_done"][0]
+    assert not d["ok"] and "не дозволила" in d["result"]
+
+
+async def test_stop_mid_tool_keeps_history_valid():
+    fm = FakeModel([("slow_test", {}), "ок", "наступна відповідь"])
+    base.REGISTRY["slow_test"].timeout = 10
+    a = agent_mod.Agent(lambda cfg: fm)
+    ev, emit = collect()
+    t = asyncio.create_task(a.handle("тест", emit))
+    await asyncio.sleep(0.2)
+    t.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t
+    base.REGISTRY["slow_test"].timeout = 0.2
+    assert any(e["type"] == "stopped" for e in ev)
+    # history ends with a function response, so the next request is valid
+    assert a.history[-1].parts[0].function_response is not None
+
+
+async def test_overloaded_chat_model_falls_back_to_task_model():
+    fm = FakeModel([llm.ModelError("overloaded 503"), "Привіт"])
+    a = agent_mod.Agent(lambda cfg: fm)
+    ev, emit = collect()
+    await a.handle("привіт", emit)
+    assert [c[0] for c in fm.calls] == [config.DEFAULTS["chat_model"], config.DEFAULTS["task_model"]]
+
+
+async def test_protocol_runs_without_model():
+    fm = FakeModel([])
+    a = agent_mod.Agent(lambda cfg: fm)
+    protocols.save_all([{"name": "Тест", "phrases": ["тестовий режим"], "say": "Готово.",
+                         "steps": [{"tool": "echo_test", "args": {"x": "1"}}, {"tool": "echo_test", "args": {"x": "2"}}]}])
+    ev, emit = collect()
+    await a.handle("Скайнет, тестовий режим!", emit)
+    assert fm.calls == []
+    assert [e["result"] for e in ev if e["type"] == "step_done"] == ["echo 1", "echo 2"]
+    protocols._path().unlink()
+
+
+def test_protocol_matching():
+    items = protocols.DEFAULT_PROTOCOLS
+    assert protocols.match("режим навчання", items)["name"] == "Навчання"
+    assert protocols.match("Скайнет, ігровий режим", items)["name"] == "Гра"
+    assert protocols.match("розкажи про режим навчання", items) is None
+
+
+def test_quick_commands():
+    assert protocols.quick("гучність 30") == ("set_volume", {"percent": 30})
+    assert protocols.quick("Скайнет, постав гучність на 45%") == ("set_volume", {"percent": 45})
+    assert protocols.quick("пауза") == ("media_key", {"action": "play_pause"})
+    assert protocols.quick("увімкни фільм дюна") is None
+
+
+def test_find_app():
+    idx = {"telegram": "t.lnk", "telegram desktop uninstall": "u.lnk", "google chrome": "c.lnk",
+           "visual studio code": "v.lnk", "steam": "s.lnk"}
+    assert pc.find_app("телеграм", idx)[0] == "telegram"
+    assert pc.find_app("Chrome", idx)[0] == "google chrome"
+    assert pc.find_app("вс код", idx)[0] == "visual studio code"
+    assert pc.find_app("стім", idx)[0] == "steam"
+    assert pc.find_app("фотошоп", idx) is None
+
+
+def test_film_link_pick():
+    links = [
+        {"href": "https://uaserials.com/genre/fantasy/", "text": "Фантастика", "img": False, "path": "/genre/fantasy/"},
+        {"href": "https://uaserials.com/1234-dyuna.html", "text": "Дюна / Dune (2021)", "img": True, "path": "/1234-dyuna.html"},
+        {"href": "https://uaserials.com/999-dyuna-2.html", "text": "Дюна: Частина друга", "img": True, "path": "/999-dyuna-2.html"},
+    ]
+    assert media.pick("Дюна", links)["href"].endswith("1234-dyuna.html")
+    assert media.pick("Дюна частина друга", links)["href"].endswith("999-dyuna-2.html")
+    assert media.pick("Аватар", links) is None
+
+
+def test_office_files(tmp_path):
+    p = office.build_presentation("Космос", [{"title": "Сонце", "bullets": ["зірка", "8 хвилин світла"]}],
+                                  tmp_path / "a.pptx", "тест")
+    from pptx import Presentation
+
+    assert len(Presentation(str(p)).slides) == 2
+    x = office.build_spreadsheet("Витрати", ["Що", "Сума"], [["їжа", "1200"], ["транспорт", "300,5"]],
+                                 tmp_path / "b.xlsx", totals=True)
+    import openpyxl
+
+    ws = openpyxl.load_workbook(str(x)).active
+    assert ws["B2"].value == 1200 and ws["B4"].value == "=SUM(B2:B3)"
+    d = office.build_document("Звіт", "# Розділ\n- пункт\nтекст", tmp_path / "c.docx")
+    assert d.exists()
+
+
+def test_all_tool_schemas_are_valid_for_gemini():
+    from google.genai import types
+
+    for t in base.REGISTRY.values():
+        s = t.schema()
+        types.FunctionDeclaration(name=s["name"], description=s["description"], parameters_json_schema=s["parameters"])
+        assert len(t.description) < 300
+
+
+def test_system_prompt_is_small():
+    p = agent_mod.system_prompt(config.load())
+    assert len(p) < 2500
+
+
+def test_server_rejects_foreign_origin():
+    from skynet import server
+
+    assert server.origin_ok(None)
+    assert server.origin_ok("http://127.0.0.1:8777")
+    assert not server.origin_ok("https://evil.example")
+    assert not server.origin_ok("http://127.0.0.1.evil.com")

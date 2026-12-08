@@ -1,0 +1,125 @@
+"""Local server for Skynet Lab: one page, one WebSocket. Listens on 127.0.0.1 only."""
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+
+from . import config, llm, protocols
+from .agent import Agent
+from .tools import base
+
+LAB = Path(__file__).parent / "lab"
+ALLOWED_ORIGINS = ("http://127.0.0.1", "http://localhost")
+
+app = FastAPI(title="Skynet")
+agent = Agent()
+sockets: set[WebSocket] = set()
+task: asyncio.Task | None = None
+
+
+def origin_ok(origin: str | None) -> bool:
+    # Pages from other sites must not be able to drive the PC through this server.
+    if not origin:
+        return True
+    return any(origin == o or origin.startswith(o + ":") for o in ALLOWED_ORIGINS)
+
+
+async def broadcast(ev: dict[str, Any]) -> None:
+    data = json.dumps(ev, ensure_ascii=False, default=str)
+    for ws in list(sockets):
+        try:
+            await ws.send_text(data)
+        except Exception:
+            sockets.discard(ws)
+
+
+@app.get("/")
+async def index():
+    return FileResponse(LAB / "index.html")
+
+
+@app.get("/settings")
+async def get_settings():
+    return config.public(config.load())
+
+
+@app.post("/settings")
+async def post_settings(request: Request):
+    if not origin_ok(request.headers.get("origin")):
+        raise HTTPException(403)
+    body = await request.json()
+    # masked keys coming back from the form are left as they are
+    body = {k: v for k, v in body.items() if not (k.endswith("_key") and str(v).startswith("…"))}
+    return config.public(config.save(body))
+
+
+@app.get("/models")
+async def models():
+    try:
+        return {"models": await llm.list_models(config.load()["gemini_key"])}
+    except Exception as e:  # noqa: BLE001
+        return {"models": [], "error": str(e)[:200]}
+
+
+@app.get("/tools")
+async def tools():
+    return [{"name": t.name, "description": t.description, "level": t.level} for t in base.REGISTRY.values()]
+
+
+@app.get("/protocols")
+async def get_protocols():
+    return protocols.load()
+
+
+async def run_text(text: str) -> None:
+    global task
+
+    async def go():
+        try:
+            await agent.handle(text, broadcast)
+        except asyncio.CancelledError:
+            pass
+
+    if task and not task.done():
+        await broadcast({"type": "note", "text": "Ще виконую попередню задачу. Натисни «Стоп», щоб перервати."})
+        return
+    await broadcast({"type": "user", "text": text})
+    task = asyncio.create_task(go())
+
+
+@app.websocket("/ws")
+async def ws_endpoint(ws: WebSocket):
+    if not origin_ok(ws.headers.get("origin")):
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+    sockets.add(ws)
+    cfg = config.load()
+    await ws.send_text(json.dumps({"type": "hello", "has_key": bool(cfg["gemini_key"]),
+                                   "chat_model": cfg["chat_model"], "task_model": cfg["task_model"]}))
+    try:
+        while True:
+            msg = json.loads(await ws.receive_text())
+            kind = msg.get("type")
+            if kind == "say" and str(msg.get("text", "")).strip():
+                await run_text(str(msg["text"]).strip())
+            elif kind == "stop":
+                if task and not task.done():
+                    task.cancel()
+                for aid in list(agent.pending):
+                    agent.answer(aid, "no")
+            elif kind == "approve":
+                agent.answer(str(msg.get("id")), str(msg.get("decision")))
+            elif kind == "reset":
+                agent.reset()
+                agent.session_allowed = False
+                await broadcast({"type": "reset"})
+    except WebSocketDisconnect:
+        pass
+    finally:
+        sockets.discard(ws)

@@ -1,0 +1,227 @@
+"""The agent: one fast loop.
+
+text → protocol? → quick command? → model with tools, step by step, until it answers.
+No planner, no checker, no orchestrator. Every step is reported with its time.
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+import uuid
+from datetime import datetime
+from typing import Any, Awaitable, Callable
+
+from . import config, llm, memory, protocols
+from .tools import base
+
+# Importing the modules registers their tools.
+from .tools import browser, files, media, office, pc, web  # noqa: F401
+
+Emit = Callable[[dict[str, Any]], Awaitable[None]]
+
+DAYS = ["понеділок", "вівторок", "середа", "четвер", "пʼятниця", "субота", "неділя"]
+
+SYSTEM = """Ти Скайнет, особистий помічник на Windows-ПК людини. Говори українською, коротко і по-людськи.
+Зараз {now}.
+Правила:
+- Роби, а не розповідай. Якщо є інструмент для задачі, одразу клич його, без зайвих питань.
+- Фільм чи серіал: play_film (сайт людини: {film_site}). YouTube: play_youtube. Музика/пауза: media_key.
+- Свіжі факти, новини, ціни, розклади: web_search. Не вигадуй.
+- Презентація, таблиця, документ: make_presentation / make_spreadsheet / make_document, зміст придумай сам, якісно.
+- Невідомий сайт: browser_open, далі browser_click / browser_type за номерами елементів.
+- Якщо треба вибір людини (сеанси, варіанти), покажи короткий нумерований список і чекай відповіді.
+- Ніколи не плати, не відправляй повідомлень і нічого не видаляй сам: доведи до кроку оплати/відправки і скажи людині.
+- Після дії відповідай одним-двома реченнями: що зроблено. Якщо інструмент дав помилку, спробуй інакше або чесно скажи.
+{facts}"""
+
+
+def system_prompt(cfg: dict[str, Any]) -> str:
+    now = datetime.now()
+    f = memory.facts()
+    facts = ("Що відомо про людину:\n" + "\n".join(f"- {x}" for x in f)) if f else ""
+    return SYSTEM.format(now=f"{DAYS[now.weekday()]}, {now:%d.%m.%Y %H:%M}", film_site=cfg.get("film_site"), facts=facts)
+
+
+def short(v: Any, n: int = 300) -> str:
+    s = str(v)
+    return s if len(s) <= n else s[:n] + "…"
+
+
+class Agent:
+    def __init__(self, model_factory: Callable[[dict[str, Any]], Any] | None = None):
+        self.model_factory = model_factory or (lambda cfg: llm.Gemini(cfg["gemini_key"], cfg.get("model_timeout", 40)))
+        self.history: list[Any] = []
+        self.session_allowed = False
+        self.pending: dict[str, asyncio.Future] = {}
+        self.busy = asyncio.Lock()
+
+    # ---- permissions ---------------------------------------------------------
+
+    async def permit(self, t: base.Tool, args: dict[str, Any], emit: Emit) -> bool:
+        if t.level == base.FREE:
+            return True
+        if t.level == base.SESSION and self.session_allowed:
+            return True
+        aid = uuid.uuid4().hex[:8]
+        fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        self.pending[aid] = fut
+        await emit({"type": "approve", "id": aid, "tool": t.name, "args": args, "level": t.level,
+                    "session_ok": t.level == base.SESSION})
+        try:
+            answer = await asyncio.wait_for(fut, 180)
+        except asyncio.TimeoutError:
+            answer = "no"
+        finally:
+            self.pending.pop(aid, None)
+        if answer == "session" and t.level == base.SESSION:
+            self.session_allowed = True
+        return answer in ("once", "session")
+
+    def answer(self, aid: str, decision: str) -> bool:
+        fut = self.pending.get(aid)
+        if fut and not fut.done():
+            fut.set_result(decision)
+            return True
+        return False
+
+    # ---- steps -----------------------------------------------------------------
+
+    async def call_tool(self, name: str, args: dict[str, Any], ctx: base.Context, emit: Emit,
+                        trusted: bool = False) -> Any:
+        """trusted: the person's own protocol or plain command; only ALWAYS-level actions still ask."""
+        t = base.REGISTRY.get(name)
+        sid = uuid.uuid4().hex[:8]
+        await emit({"type": "step", "id": sid, "tool": name, "args": args})
+        t0 = time.perf_counter()
+        if t is None:
+            out, ok = f"немає інструмента {name}", False
+        elif not (trusted and t.level != base.ALWAYS) and not await self.permit(t, args, emit):
+            out, ok = "людина не дозволила", False
+        else:
+            try:
+                out, ok = await base.run(t, args, ctx), True
+            except base.ToolError as e:
+                out, ok = f"помилка: {e}", False
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                out, ok = f"помилка: {type(e).__name__}: {short(e, 200)}", False
+        await emit({"type": "step_done", "id": sid, "tool": name, "ok": ok, "result": short(out, 600),
+                    "ms": int((time.perf_counter() - t0) * 1000)})
+        return out
+
+    def _repair(self) -> None:
+        """After a stop in the middle of a tool call, close the open calls so history stays valid."""
+        if not self.history:
+            return
+        last = self.history[-1]
+        if getattr(last, "role", "") == "model":
+            calls = [p.function_call for p in (last.parts or []) if getattr(p, "function_call", None)]
+            if calls:
+                self.history.append(llm.tool_results_content(
+                    [({"id": c.id, "name": c.name}, "скасовано людиною") for c in calls]))
+
+    def _trim(self, keep: int = 40) -> None:
+        if len(self.history) <= keep:
+            return
+        cut = len(self.history) - keep
+        # start at a plain user message, never between a call and its result
+        while cut < len(self.history):
+            c = self.history[cut]
+            if getattr(c, "role", "") == "user" and all(getattr(p, "text", None) for p in (c.parts or [])):
+                break
+            cut += 1
+        self.history = self.history[cut:]
+
+    def reset(self) -> None:
+        self.history = []
+
+    # ---- main ----------------------------------------------------------------
+
+    async def handle(self, text: str, emit: Emit) -> None:
+        async with self.busy:
+            started = time.perf_counter()
+            cfg = config.load()
+            ctx = base.Context(cfg=cfg, emit=emit)
+            try:
+                await self._handle(text, cfg, ctx, emit)
+            except asyncio.CancelledError:
+                self._repair()
+                await emit({"type": "stopped"})
+                raise
+            except llm.ModelError as e:
+                self._repair()
+                await emit({"type": "error", "text": str(e)})
+            finally:
+                await emit({"type": "end", "ms": int((time.perf_counter() - started) * 1000)})
+
+    async def _handle(self, text: str, cfg: dict[str, Any], ctx: base.Context, emit: Emit) -> None:
+        proto = protocols.match(text)
+        if proto:
+            await emit({"type": "route", "how": "протокол", "name": proto["name"]})
+            failed = []
+            for step in proto.get("steps", []):
+                out = await self.call_tool(step["tool"], dict(step.get("args", {})), ctx, emit, trusted=True)
+                if isinstance(out, str) and out.startswith(("помилка", "немає інструмента")):
+                    failed.append(step["tool"])
+            if failed:
+                text = f"Протокол «{proto['name']}»: не вийшло {len(failed)} з {len(proto.get('steps', []))} ({', '.join(failed)}), решту зроблено."
+            else:
+                text = proto.get("say") or f"Протокол «{proto['name']}» виконано."
+            await emit({"type": "text", "text": text})
+            return
+
+        q = protocols.quick(text)
+        if q:
+            await emit({"type": "route", "how": "швидка команда"})
+            out = await self.call_tool(q[0], q[1], ctx, emit, trusted=True)
+            out = str(out)[:200]
+            await emit({"type": "text", "text": out[:1].upper() + out[1:]})
+            return
+
+        self._repair()
+        self.history.append(llm.user_content(text))
+        model = self.model_factory(cfg)
+        system = system_prompt(cfg)
+        schemas = [t.schema() for t in base.REGISTRY.values()]
+        name, level = cfg["chat_model"], cfg.get("chat_thinking") or None
+        heavy = False
+        for step in range(int(cfg.get("max_steps", 15))):
+            await emit({"type": "model", "model": name, "thinking": level})
+            t0 = time.perf_counter()
+            first = None
+            turn: llm.Turn | None = None
+            try:
+                async for ev in model.stream(name, level, system, self.history, schemas):
+                    if ev["type"] == "text":
+                        if first is None:
+                            first = time.perf_counter()
+                        await emit({"type": "text", "text": ev["text"]})
+                    elif ev["type"] == "retry":
+                        await emit({"type": "note", "text": ev["reason"]})
+                    elif ev["type"] == "done":
+                        turn = ev["turn"]
+            except llm.ModelError as e:
+                if "overloaded" in str(e) and name != cfg["task_model"]:
+                    await emit({"type": "note", "text": f"{name} перевантажена, перемикаюсь на {cfg['task_model']}"})
+                    name, level = cfg["task_model"], cfg.get("task_thinking") or None
+                    continue
+                raise
+            assert turn is not None
+            self.history.append(turn.content)
+            await emit({"type": "model_done", "model": name, "ms": int((time.perf_counter() - t0) * 1000),
+                        "first_ms": int(((first or time.perf_counter()) - t0) * 1000), "usage": turn.usage,
+                        "calls": [c["name"] for c in turn.calls]})
+            if not turn.calls:
+                self._trim()
+                return
+            results = []
+            for call in turn.calls:
+                out = await self.call_tool(call["name"], call["args"], ctx, emit)
+                results.append((call, out if isinstance(out, (str, dict)) else str(out)))
+                t = base.REGISTRY.get(call["name"])
+                heavy = heavy or bool(t and t.heavy)
+            self.history.append(llm.tool_results_content(results))
+            if heavy and name == cfg["chat_model"]:
+                name, level = cfg["task_model"], cfg.get("task_thinking") or None
+        await emit({"type": "text", "text": "Зупинився: забагато кроків. Скажи, що робити далі."})

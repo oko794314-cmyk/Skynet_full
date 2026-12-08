@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Скайнет Лаб</title>
+<style>
+  :root { --bg:#0e1116; --panel:#161b22; --line:#262d38; --fg:#e8ecf2; --dim:#8b95a5; --acc:#3da5ff; --ok:#3fb950; --bad:#f85149; --warn:#d29922; }
+  * { box-sizing:border-box; }
+  body { margin:0; height:100vh; display:flex; flex-direction:column; background:var(--bg); color:var(--fg); font:15px/1.45 "Segoe UI", system-ui, sans-serif; }
+  header { display:flex; align-items:center; gap:10px; padding:10px 16px; border-bottom:1px solid var(--line); }
+  header b { font-size:17px; }
+  .chip { font-size:12px; color:var(--dim); border:1px solid var(--line); border-radius:999px; padding:2px 10px; }
+  .chip.on { color:var(--ok); border-color:#23502c; }
+  .chip.off { color:var(--bad); border-color:#5a2424; }
+  header .sp { flex:1; }
+  button { background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:6px 12px; font:inherit; cursor:pointer; }
+  button:hover { border-color:var(--acc); }
+  button.primary { background:var(--acc); border-color:var(--acc); color:#001a33; font-weight:600; }
+  button.danger { background:#3a1416; border-color:#6b2226; color:#ffb4b0; }
+  main { flex:1; display:grid; grid-template-columns: 1fr 420px; min-height:0; }
+  #chat { overflow-y:auto; padding:16px 20px; display:flex; flex-direction:column; gap:10px; }
+  .msg { max-width:80%; padding:9px 13px; border-radius:12px; white-space:pre-wrap; word-wrap:break-word; }
+  .me { align-self:flex-end; background:#1f3b5c; }
+  .bot { align-self:flex-start; background:var(--panel); border:1px solid var(--line); }
+  .err { align-self:flex-start; background:#2a1213; border:1px solid #5a2424; color:#ffb4b0; }
+  .note { align-self:center; color:var(--dim); font-size:13px; }
+  .card { align-self:flex-start; background:#2a2310; border:1px solid #5c4a14; border-radius:12px; padding:10px 13px; }
+  .card .row { display:flex; gap:8px; margin-top:8px; }
+  #side { border-left:1px solid var(--line); display:flex; flex-direction:column; min-height:0; }
+  #side h3 { margin:0; padding:10px 14px; font-size:13px; color:var(--dim); font-weight:600; display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--line); }
+  #log { overflow-y:auto; padding:8px 12px; font:12.5px/1.4 Consolas, monospace; flex:1; }
+  .run { border-bottom:1px dashed var(--line); padding:6px 0 8px; }
+  .run .q { color:var(--fg); font-weight:600; margin-bottom:4px; font-family:"Segoe UI",sans-serif; }
+  .ln { display:flex; gap:6px; padding:2px 0; }
+  .ln .t { color:var(--dim); min-width:52px; text-align:right; }
+  .ln .x { flex:1; word-break:break-word; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); } .wait { color:var(--warn); } .mdl { color:var(--acc); }
+  .res { color:var(--dim); white-space:pre-wrap; max-height:80px; overflow:hidden; display:block; }
+  .total { margin-top:4px; font-weight:600; }
+  footer { display:flex; gap:8px; padding:12px 16px; border-top:1px solid var(--line); }
+  #inp { flex:1; background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:10px; padding:10px 12px; font:inherit; resize:none; height:44px; }
+  #inp:focus { outline:none; border-color:var(--acc); }
+  .modal { position:fixed; inset:0; background:#000a; display:none; align-items:center; justify-content:center; }
+  .modal.show { display:flex; }
+  .box { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:18px; width:min(560px, 92vw); max-height:88vh; overflow:auto; }
+  .box h2 { margin:0 0 12px; font-size:18px; }
+  .f { display:grid; grid-template-columns: 170px 1fr; gap:8px 10px; align-items:center; }
+  .f input, .f select { background:var(--bg); color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:7px 9px; font:inherit; width:100%; }
+  .hint { color:var(--dim); font-size:12px; grid-column: 2; margin-top:-4px; }
+  .ex { display:grid; grid-template-columns: 26px 1fr 80px 70px 40px; gap:6px; align-items:center; padding:5px 0; border-bottom:1px solid var(--line); }
+  .busy #stop { display:inline-block; } #stop { display:none; }
+  .busy #send { display:none; }
+</style>
+</head>
+<body>
+<header>
+  <b>Скайнет Лаб</b>
+  <span id="conn" class="chip off">нема зв'язку</span>
+  <span id="mdl" class="chip">—</span>
+  <span class="sp"></span>
+  <button id="btnExam">🧪 Іспит</button>
+  <button id="btnNew">↺ Нова розмова</button>
+  <button id="btnSet">⚙ Налаштування</button>
+</header>
+<main>
+  <section id="chat"></section>
+  <aside id="side">
+    <h3>Кроки агента <button id="btnCopy" style="padding:3px 9px;font-size:12px">Копіювати журнал</button></h3>
+    <div id="log"></div>
+  </aside>
+</main>
+<footer>
+  <textarea id="inp" placeholder="Напиши задачу… (Enter: надіслати, Esc: стоп)"></textarea>
+  <button id="send" class="primary">Надіслати</button>
+  <button id="stop" class="danger">■ Стоп</button>
+</footer>
+
+<div class="modal" id="mSet"><div class="box">
+  <h2>Налаштування</h2>
+  <div class="f">
+    <label>Ключ Gemini</label><input id="s_gemini_key" placeholder="AIza…">
+    <span class="hint">aistudio.google.com → Get API key</span>
+    <label>Ключ Perplexity</label><input id="s_perplexity_key" placeholder="pplx-… (необов'язково)">
+    <span class="hint">без нього пошук іде через Google у Gemini</span>
+    <label>Модель для розмови</label><input id="s_chat_model" list="models">
+    <label>Думання (розмова)</label><select id="s_chat_thinking"><option>minimal</option><option>low</option><option>medium</option><option>high</option></select>
+    <label>Модель для задач</label><input id="s_task_model" list="models">
+    <label>Думання (задачі)</label><select id="s_task_thinking"><option>minimal</option><option>low</option><option>medium</option><option>high</option></select>
+    <label>Кіносайт</label><input id="s_film_site">
+    <label>Браузер</label><select id="s_browser_channel"><option>chrome</option><option>msedge</option><option>chromium</option></select>
+  </div>
+  <datalist id="models"></datalist>
+  <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">
+    <button onclick="hide('mSet')">Скасувати</button><button class="primary" id="btnSave">Зберегти</button>
+  </div>
+</div></div>
+
+<div class="modal" id="mExam"><div class="box">
+  <h2>Іспит</h2>
+  <div style="color:var(--dim);font-size:13px;margin-bottom:8px">Натисни ▶ біля задачі. Час рахується до кінця відповіді. Результат перевір очима й постав ✓.</div>
+  <div id="exam"></div>
+  <div style="display:flex;justify-content:flex-end;margin-top:14px"><button onclick="hide('mExam')">Закрити</button></div>
+</div></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const chat = $('chat'), log = $('log');
+let ws, botEl = null, runEl = null, steps = {}, examCurrent = null, examStart = 0;
+const EXAM = [
+  ['привіт', 2], ['режим навчання', 1], ['відкрий Telegram', 3], ['гучність 30', 1],
+  ['увімкни фільм Дюна', 25], ['знайди в інтернеті курс долара сьогодні', 10],
+  ['зроби презентацію про космос на 5 слайдів', 40], ['зроби таблицю витрат за місяць з підсумком', 30],
+  ['які сеанси в кіно на завтра', 30], ['(натисни Стоп під час задачі 5)', 1],
+];
+
+function esc(s) { return String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+function show(id) { $(id).classList.add('show'); } function hide(id) { $(id).classList.remove('show'); }
+function add(cls, text) { const d = document.createElement('div'); d.className = 'msg ' + cls; d.textContent = text; chat.appendChild(d); chat.scrollTop = chat.scrollHeight; return d; }
+function line(icon, cls, html, ms) {
+  if (!runEl) newRun('…');
+  const d = document.createElement('div'); d.className = 'ln';
+  d.innerHTML = `<span class="t">${ms != null ? (ms/1000).toFixed(1)+'с' : ''}</span><span class="${cls}">${icon}</span><span class="x">${html}</span>`;
+  runEl.appendChild(d); log.scrollTop = log.scrollHeight; return d;
+}
+function newRun(q) { runEl = document.createElement('div'); runEl.className = 'run'; runEl.innerHTML = `<div class="q">› ${esc(q)}</div>`; log.appendChild(runEl); }
+function args(a) { const s = JSON.stringify(a || {}); return s.length > 140 ? s.slice(0, 140) + '…' : s; }
+
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onopen = () => { $('conn').textContent = 'на зв\'язку'; $('conn').className = 'chip on'; };
+  ws.onclose = () => { $('conn').textContent = 'нема зв\'язку'; $('conn').className = 'chip off'; document.body.classList.remove('busy'); setTimeout(connect, 1500); };
+  ws.onmessage = (m) => on(JSON.parse(m.data));
+}
+
+function on(ev) {
+  switch (ev.type) {
+    case 'hello':
+      $('mdl').textContent = ev.chat_model + ' / ' + ev.task_model;
+      if (!ev.has_key) add('note', 'Немає ключа Gemini. Відкрий ⚙ Налаштування. Протоколи й швидкі команди працюють і без нього.');
+      break;
+    case 'user': add('me', ev.text); newRun(ev.text); botEl = null; document.body.classList.add('busy'); break;
+    case 'route': line('⚡', 'ok', esc(ev.how) + (ev.name ? ': ' + esc(ev.name) : '') + ' (без ШІ)'); break;
+    case 'model': steps.model = line('◌', 'wait', `<span class="mdl">${esc(ev.model)}</span> думання: ${esc(ev.thinking || '—')}`); break;
+    case 'model_done': {
+      const u = ev.usage || {};
+      if (steps.model) steps.model.remove();
+      line('●', 'mdl', `<span class="mdl">${esc(ev.model)}</span> перше слово ${(ev.first_ms/1000).toFixed(1)}с · токени ${u.in||0}→${u.out||0}${u.think ? ' · думав ' + u.think : ''}${ev.calls.length ? ' · кличе: ' + esc(ev.calls.join(', ')) : ''}`, ev.ms);
+      break; }
+    case 'text': if (!botEl) botEl = add('bot', ''); botEl.textContent += ev.text; chat.scrollTop = chat.scrollHeight; break;
+    case 'step': steps[ev.id] = line('◌', 'wait', `<b>${esc(ev.tool)}</b> ${esc(args(ev.args))}`); break;
+    case 'step_done': {
+      const el = steps[ev.id]; if (el) el.remove();
+      line(ev.ok ? '✓' : '✗', ev.ok ? 'ok' : 'bad', `<b>${esc(ev.tool)}</b><span class="res">${esc(ev.result)}</span>`, ev.ms);
+      botEl = null; break; }
+    case 'approve': approve(ev); break;
+    case 'note': add('note', ev.text); line('ℹ', 'wait', esc(ev.text)); break;
+    case 'error': add('err', '⚠ ' + ev.text); line('✗', 'bad', esc(ev.text)); break;
+    case 'stopped': add('note', 'Зупинено.'); line('■', 'bad', 'зупинено'); break;
+    case 'end': {
+      document.body.classList.remove('busy');
+      if (runEl) { const d = document.createElement('div'); d.className = 'total'; d.textContent = `Разом: ${(ev.ms/1000).toFixed(1)} с`; runEl.appendChild(d); }
+      if (examCurrent != null) { examDone(ev.ms); }
+      botEl = null; break; }
+    case 'reset': chat.innerHTML = ''; log.innerHTML = ''; runEl = null; add('note', 'Нова розмова.'); break;
+  }
+}
+
+function approve(ev) {
+  const d = document.createElement('div'); d.className = 'card';
+  const what = {open_app:'відкрити програму', close_app:'закрити програму', write_file:'записати файл', make_presentation:'створити презентацію', make_spreadsheet:'створити таблицю', make_document:'створити документ'}[ev.tool] || ev.tool;
+  d.innerHTML = `<div>🔐 Дозволиш <b>${esc(what)}</b>?</div><div class="res">${esc(args(ev.args))}</div><div class="row"></div>`;
+  const row = d.querySelector('.row');
+  const btn = (label, dec, cls) => { const b = document.createElement('button'); b.textContent = label; if (cls) b.className = cls;
+    b.onclick = () => { ws.send(JSON.stringify({type:'approve', id: ev.id, decision: dec})); row.innerHTML = `<span class="${dec==='no'?'bad':'ok'}">${label}</span>`; }; row.appendChild(b); };
+  btn('Так', 'once', 'primary');
+  if (ev.session_ok) btn('Дозволяти до кінця сесії', 'session');
+  btn('Ні', 'no', 'danger');
+  chat.appendChild(d); chat.scrollTop = chat.scrollHeight;
+}
+
+function send(text) {
+  text = (text ?? $('inp').value).trim(); if (!text || !ws || ws.readyState !== 1) return;
+  ws.send(JSON.stringify({type:'say', text})); $('inp').value = '';
+}
+$('send').onclick = () => send();
+$('stop').onclick = () => ws.send(JSON.stringify({type:'stop'}));
+$('inp').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && document.body.classList.contains('busy')) ws.send(JSON.stringify({type:'stop'})); });
+$('btnNew').onclick = () => ws.send(JSON.stringify({type:'reset'}));
+$('btnCopy').onclick = async () => { await navigator.clipboard.writeText(log.innerText); $('btnCopy').textContent = 'Скопійовано ✓'; setTimeout(() => $('btnCopy').textContent = 'Копіювати журнал', 1500); };
+
+const FIELDS = ['gemini_key','perplexity_key','chat_model','chat_thinking','task_model','task_thinking','film_site','browser_channel'];
+$('btnSet').onclick = async () => {
+  const s = await (await fetch('/settings')).json();
+  for (const k of FIELDS) $('s_' + k).value = s[k] ?? '';
+  show('mSet');
+  fetch('/models').then(r => r.json()).then(m => { $('models').innerHTML = (m.models || []).map(x => `<option value="${esc(x)}">`).join(''); });
+};
+$('btnSave').onclick = async () => {
+  const body = {}; for (const k of FIELDS) body[k] = $('s_' + k).value.trim();
+  const s = await (await fetch('/settings', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)})).json();
+  $('mdl').textContent = s.chat_model + ' / ' + s.task_model; hide('mSet'); add('note', 'Налаштування збережено.');
+};
+
+function renderExam() {
+  $('exam').innerHTML = EXAM.map(([t, goal], i) => `<div class="ex"><span>${i+1}</span><span>${esc(t)}</span><span id="ex_t${i}" style="color:var(--dim)">ціль ${goal}с</span>
+    <button onclick="examRun(${i})">▶</button><input type="checkbox" title="результат правильний"></div>`).join('');
+}
+window.examRun = (i) => { if (EXAM[i][0].startsWith('(')) return; examCurrent = i; examStart = performance.now(); hide('mExam'); send(EXAM[i][0]); };
+function examDone(ms) {
+  const i = examCurrent; examCurrent = null; const el = $('ex_t' + i);
+  el.textContent = (ms/1000).toFixed(1) + 'с'; el.style.color = ms/1000 <= EXAM[i][1] ? 'var(--ok)' : 'var(--bad)';
+}
+$('btnExam').onclick = () => show('mExam');
+renderExam();
+connect();
+</script>
+</body>
+</html>
