@@ -83,6 +83,8 @@
     <span class="hint">aistudio.google.com → Get API key</span>
     <label>Ключ Perplexity</label><input id="s_perplexity_key" placeholder="pplx-… (необов'язково)">
     <span class="hint">без нього пошук іде через Google у Gemini</span>
+    <label>Ключ Coarena</label><input id="s_coarena_key" placeholder="ключ з coarena.ai/account/api/keys">
+    <span class="hint">модель Coarena пиши так: coarena/claude-haiku-5-5</span>
     <label>Модель для розмови</label><input id="s_chat_model" list="models">
     <label>Думання (розмова)</label><select id="s_chat_thinking"><option>minimal</option><option>low</option><option>medium</option><option>high</option></select>
     <label>Модель для задач</label><input id="s_task_model" list="models">
@@ -138,7 +140,7 @@ function on(ev) {
   switch (ev.type) {
     case 'hello':
       $('mdl').textContent = ev.chat_model + ' / ' + ev.task_model;
-      if (!ev.has_key) add('note', 'Немає ключа Gemini. Відкрий ⚙ Налаштування. Протоколи й швидкі команди працюють і без нього.');
+      if (!ev.has_key) add('note', 'Немає ключа моделі (Gemini або Coarena). Відкрий ⚙ Налаштування. Протоколи й швидкі команди працюють і без нього.');
       break;
     case 'user': add('me', ev.text); newRun(ev.text); botEl = null; document.body.classList.add('busy'); break;
     case 'route': line('⚡', 'ok', esc(ev.how) + (ev.name ? ': ' + esc(ev.name) : '') + ' (без ШІ)'); break;
@@ -191,7 +193,7 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && document
 $('btnNew').onclick = () => ws.send(JSON.stringify({type:'reset'}));
 $('btnCopy').onclick = async () => { await navigator.clipboard.writeText(log.innerText); $('btnCopy').textContent = 'Скопійовано ✓'; setTimeout(() => $('btnCopy').textContent = 'Копіювати журнал', 1500); };
 
-const FIELDS = ['gemini_key','perplexity_key','chat_model','chat_thinking','task_model','task_thinking','film_site','browser_channel'];
+const FIELDS = ['gemini_key','perplexity_key','coarena_key','chat_model','chat_thinking','task_model','task_thinking','film_site','browser_channel'];
 $('btnSet').onclick = async () => {
   const s = await (await fetch('/settings')).json();
   for (const k of FIELDS) $('s_' + k).value = s[k] ?? '';

@@ -50,8 +50,8 @@ def short(v: Any, n: int = 300) -> str:
 
 class Agent:
     def __init__(self, model_factory: Callable[[dict[str, Any]], Any] | None = None):
-        self.model_factory = model_factory or (lambda cfg: llm.Gemini(cfg["gemini_key"], cfg.get("model_timeout", 40)))
-        self.history: list[Any] = []
+        self.model_factory = model_factory or llm.Router
+        self.history: list[dict[str, Any]] = []
         self.session_allowed = False
         self.pending: dict[str, asyncio.Future] = {}
         self.busy = asyncio.Lock()
@@ -113,25 +113,16 @@ class Agent:
 
     def _repair(self) -> None:
         """After a stop in the middle of a tool call, close the open calls so history stays valid."""
-        if not self.history:
-            return
-        last = self.history[-1]
-        if getattr(last, "role", "") == "model":
-            calls = [p.function_call for p in (last.parts or []) if getattr(p, "function_call", None)]
-            if calls:
-                self.history.append(llm.tool_results_content(
-                    [({"id": c.id, "name": c.name}, "скасовано людиною") for c in calls]))
+        if self.history and self.history[-1]["role"] == "assistant" and self.history[-1].get("calls"):
+            self.history.append({"role": "tool", "results": [
+                {"id": c["id"], "name": c["name"], "output": "скасовано людиною"} for c in self.history[-1]["calls"]]})
 
     def _trim(self, keep: int = 40) -> None:
         if len(self.history) <= keep:
             return
         cut = len(self.history) - keep
-        # start at a plain user message, never between a call and its result
-        while cut < len(self.history):
-            c = self.history[cut]
-            if getattr(c, "role", "") == "user" and all(getattr(p, "text", None) for p in (c.parts or [])):
-                break
-            cut += 1
+        while cut < len(self.history) and self.history[cut]["role"] != "user":
+            cut += 1  # start at a plain user message, never between a call and its result
         self.history = self.history[cut:]
 
     def reset(self) -> None:
@@ -183,7 +174,7 @@ class Agent:
             return
 
         self._repair()
-        self.history.append(llm.user_content(text))
+        self.history.append({"role": "user", "text": text})
         model = self.model_factory(cfg)
         system = system_prompt(cfg)
         schemas = [t.schema() for t in base.REGISTRY.values()]
@@ -211,7 +202,11 @@ class Agent:
                     continue
                 raise
             assert turn is not None
-            self.history.append(turn.content)
+            provider = llm.split_model(name)[0]
+            for c in turn.calls:
+                c["id"] = c.get("id") or llm.make_call_id()
+            self.history.append({"role": "assistant", "text": turn.text, "calls": turn.calls,
+                                 "raw": turn.raw, "provider": provider})
             await emit({"type": "model_done", "model": name, "ms": int((time.perf_counter() - t0) * 1000),
                         "first_ms": int(((first or time.perf_counter()) - t0) * 1000), "usage": turn.usage,
                         "calls": [c["name"] for c in turn.calls]})
@@ -221,10 +216,11 @@ class Agent:
             results = []
             for call in turn.calls:
                 out = await self.call_tool(call["name"], call["args"], ctx, emit)
-                results.append((call, out if isinstance(out, (str, dict)) else str(out)))
+                results.append({"id": call["id"], "name": call["name"],
+                                "output": out if isinstance(out, (str, dict)) else str(out)})
                 t = base.REGISTRY.get(call["name"])
                 heavy = heavy or bool(t and t.heavy)
-            self.history.append(llm.tool_results_content(results))
+            self.history.append({"role": "tool", "results": results})
             if heavy and name == cfg["chat_model"]:
                 name, level = cfg["task_model"], cfg.get("task_thinking") or None
         await emit({"type": "text", "text": "Зупинився: забагато кроків. Скажи, що робити далі."})

@@ -6,7 +6,7 @@
 
 1. Потрібен Python 3.11+ (python.org, галочка «Add to PATH») і Chrome або Edge.
 2. Двічі клікни `lab.bat`. Перший раз він сам поставить усе потрібне (1–3 хв).
-3. Відкриється вікно Лабу. ⚙ Налаштування → встав ключ Gemini (aistudio.google.com → Get API key).
+3. Відкриється вікно Лабу. ⚙ Налаштування → встав ключ Gemini (aistudio.google.com → Get API key) і/або Coarena (coarena.ai/account/api/keys). Модель Coarena пишеться з префіксом: `coarena/claude-haiku-5-5`. Розмову й задачі можна вести різними провайдерами.
 4. Оновлення: `update.bat`.
 
 ## Як він думає

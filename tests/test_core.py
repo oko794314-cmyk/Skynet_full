@@ -29,11 +29,6 @@ class FakeModel:
                 yield {"type": "text", "text": w + " "}
         else:
             turn.calls = [{"id": "c1", "name": step[0], "args": step[1]}]
-        from google.genai import types
-
-        parts = [types.Part(text=turn.text)] if turn.text else [
-            types.Part(function_call=types.FunctionCall(id=c["id"], name=c["name"], args=c["args"])) for c in turn.calls]
-        turn.content = types.Content(role="model", parts=parts)
         yield {"type": "done", "turn": turn}
 
 
@@ -148,7 +143,7 @@ async def test_stop_mid_tool_keeps_history_valid():
     base.REGISTRY["slow_test"].timeout = 0.2
     assert any(e["type"] == "stopped" for e in ev)
     # history ends with a function response, so the next request is valid
-    assert a.history[-1].parts[0].function_response is not None
+    assert a.history[-1]["role"] == "tool" and a.history[-1]["results"][0]["output"] == "скасовано людиною"
 
 
 async def test_overloaded_chat_model_falls_back_to_task_model():
@@ -276,3 +271,48 @@ def test_window_prefers_fresh_document_and_skips_junk():
     assert windows.is_junk("Интерфейс ввода Windows", "TextInputHost.exe")
     assert windows.is_junk("NVIDIA GeForce Overlay", "NVIDIA Overlay.exe")
     assert not windows.is_junk("Калькулятор", "ApplicationFrameHost.exe")
+
+
+def test_history_converts_for_both_providers():
+    hist = [{"role": "user", "text": "відкрий блокнот"},
+            {"role": "assistant", "text": "", "calls": [{"id": "call_1", "name": "open_app", "args": {"name": "блокнот"}}],
+             "raw": None, "provider": "coarena"},
+            {"role": "tool", "results": [{"id": "call_1", "name": "open_app", "output": "відкрито: блокнот"}]},
+            {"role": "assistant", "text": "Готово", "calls": [], "raw": None, "provider": "coarena"}]
+    g = llm.to_gemini(hist)
+    assert [c.role for c in g] == ["user", "model", "user", "model"]
+    assert g[1].parts[0].function_call.name == "open_app"
+    assert g[1].parts[0].thought_signature == b"skip_thought_signature_validator"
+    o = llm.to_openai("sys", hist)
+    assert [m["role"] for m in o] == ["system", "user", "assistant", "tool", "assistant"]
+    assert o[2]["tool_calls"][0]["function"]["name"] == "open_app" and o[3]["tool_call_id"] == "call_1"
+    assert llm.split_model("coarena/claude-haiku-5-5") == ("coarena", "claude-haiku-5-5")
+    assert llm.split_model("gemini-flash-latest") == ("gemini", "gemini-flash-latest")
+
+
+async def test_openai_compat_streams_text_and_tool_calls(monkeypatch):
+    import httpx
+
+    sse = "\n".join([
+        'data: {"choices":[{"delta":{"content":"Від"}}]}',
+        'data: {"choices":[{"delta":{"content":"криваю"}}]}',
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"t1","function":{"name":"open_app","arguments":"{\\"na"}}]}}]}',
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"me\\":\\"chrome\\"}"}}]}}]}',
+        'data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}',
+        "data: [DONE]", ""])
+    seen = {}
+
+    def handler(request):
+        seen["auth"] = request.headers["authorization"]
+        seen["body"] = request.read()
+        return httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    m = llm.OpenAICompat("coarena", "k123", "https://coarena.ai/api/v1")
+    evs = [e async for e in m.stream("claude-haiku-5-5", "minimal", "sys", [{"role": "user", "text": "хром"}],
+                                     [base.REGISTRY["open_app"].schema()])]
+    turn = evs[-1]["turn"]
+    assert turn.text == "Відкриваю" and turn.calls == [{"id": "t1", "name": "open_app", "args": {"name": "chrome"}}]
+    assert seen["auth"] == "Bearer k123" and b'"tools"' in seen["body"]
+    assert turn.usage["in"] == 10

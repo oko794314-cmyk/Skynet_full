@@ -14,7 +14,10 @@ from typing import Any
 DEFAULTS: dict[str, Any] = {
     "gemini_key": "",
     "perplexity_key": "",
+    "coarena_key": "",
+    "coarena_base": "https://coarena.ai/api/v1",
     # Fast model for chat and one-step actions, stronger one for multi-step tasks.
+    # A name like "coarena/claude-haiku-5-5" uses Coarena instead of Google.
     # "-latest" aliases follow Google's newest Flash / Flash-Lite, so nothing goes stale.
     "chat_model": "gemini-flash-lite-latest",
     "chat_thinking": "minimal",
@@ -80,7 +83,7 @@ def save(changes: dict[str, Any]) -> dict[str, Any]:
 def public(cfg: dict[str, Any]) -> dict[str, Any]:
     """Settings safe to show in the UI: keys are masked."""
     out = dict(cfg)
-    for k in ("gemini_key", "perplexity_key"):
+    for k in ("gemini_key", "perplexity_key", "coarena_key"):
         v = out.get(k) or ""
         out[k] = ("…" + v[-4:]) if v else ""
     return out

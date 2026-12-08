@@ -69,7 +69,7 @@ async def post_settings(request: Request):
 @app.get("/models")
 async def models():
     try:
-        return {"models": await llm.list_models(config.load()["gemini_key"])}
+        return {"models": await llm.list_models(config.load())}
     except Exception as e:  # noqa: BLE001
         return {"models": [], "error": str(e)[:200]}
 
@@ -108,7 +108,7 @@ async def ws_endpoint(ws: WebSocket):
     await ws.accept()
     sockets.add(ws)
     cfg = config.load()
-    await ws.send_text(json.dumps({"type": "hello", "has_key": bool(cfg["gemini_key"]),
+    await ws.send_text(json.dumps({"type": "hello", "has_key": bool(cfg["gemini_key"] or cfg["coarena_key"]),
                                    "chat_model": cfg["chat_model"], "task_model": cfg["task_model"]}))
     try:
         while True:
