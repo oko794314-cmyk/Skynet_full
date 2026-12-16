@@ -37,7 +37,7 @@ SYSTEM = """Ти Скайнет, особистий помічник на Window
 - Пам'ять: старі розмови в нотатках (memory_search, група misc); вдалий спосіб щось зробити запиши memory_write у «Знання/…».
 - Звук: audio_devices показує пристрої й вибраний вихід. Яскравість: set_brightness. Налаштування Windows: open_settings. Блокування: lock_pc.
 - Програми й вікна: open_app (кілька програм: кілька викликів одразу), window (згорнути все, закрити, перейти), type_text (друк у програму; він сам чекає вікно), press_keys.
-- Невідомий сайт: browser_open, далі browser_click / browser_type за номерами елементів.
+- «Відкрий сайт / у браузері»: browser_open (людина має побачити сторінку); fetch_page лише щоб прочитати самому. Далі browser_click / browser_type за номерами.
 - Рахуй через calculate. Нагадати: set_reminder. Копія/Кошик/zip/диск, процеси, термінал: more_tools, якщо інструмента немає.
 - Якщо треба вибір людини (сеанси, варіанти), покажи короткий нумерований список і чекай відповіді.
 - Ніколи не плати, не відправляй повідомлень і нічого не видаляй сам: доведи до кроку оплати/відправки і скажи людині.
@@ -515,6 +515,9 @@ class Agent:
                         "calls": [c["name"] for c in turn.calls]})
             if not turn.calls:
                 self.answer_text = turn.text
+                failed = self._last_failure()
+                if failed:  # honesty check without the model: a failed last step is shown, whatever the answer says
+                    await emit({"type": "note", "text": f"⚠ Останній крок не вдався: {failed}"})
                 self._trim()
                 return
             results = []
@@ -563,6 +566,19 @@ class Agent:
         self.finished = False
         self.answer_text = f"Зупинився після {max_steps} кроків. Скажи «продовжуй», і я продовжу з цього місця."
         await emit({"type": "text", "text": self.answer_text})
+
+    def _last_failure(self) -> str:
+        """The error of the newest tool step of this request, if it failed and nothing after it succeeded."""
+        for m in reversed(self.history[:-1]):
+            if m["role"] == "user":
+                return ""
+            if m["role"] == "tool":
+                outs = [r for r in m["results"] if isinstance(r.get("output"), str)]
+                bad = [r for r in outs if r["output"].startswith(("помилка", "НЕ виконано", "людина не дозволила"))]
+                if bad and len(bad) == len(m["results"]):
+                    return f"{bad[-1]['name']}: {short(bad[-1]['output'], 140)}"
+                return ""
+        return ""
 
     async def _auto_look(self, calls: list[dict[str, Any]], results: list[dict[str, Any]], cfg: dict[str, Any],
                          local: bool, emit: Emit) -> None:

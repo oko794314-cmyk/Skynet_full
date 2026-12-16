@@ -55,7 +55,7 @@ async def run(tasks: list[str], model: str, out: Path) -> list[dict]:
             if last_img:
                 (out / f"{n:02d}-look.jpg").write_bytes(base64.b64decode(last_img))
             try:
-                data, *_ = screen.grab(max_w=1600, quality=70)
+                data, *_ = screen.grab(max_w=1600, quality=70)  # goes through the same secret mask
                 (out / f"{n:02d}-end.jpg").write_bytes(data)
             except Exception as e:  # noqa: BLE001
                 print("screenshot failed", e)

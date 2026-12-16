@@ -437,7 +437,7 @@ async def test_reminders_lifecycle(home):
     listed = await run("list_reminders")
     assert "попити води" in listed and "тренування" in listed and "daily" in listed
     assert reminders.take_due(datetime.now()) == []
-    fired = reminders.take_due(datetime.now() + timedelta(days=1, hours=1))
+    fired = reminders.take_due(datetime.now() + timedelta(days=2))  # «завтра о 7» is up to 31 h away just after midnight
     assert {f["text"] for f in fired} == {"попити води", "тренування"} and all(f["missed"] for f in fired)
     left = reminders.load()  # the daily one moved to its next time, the one-off is gone
     assert [i["text"] for i in left] == ["тренування"]

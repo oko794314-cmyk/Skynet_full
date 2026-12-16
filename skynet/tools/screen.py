@@ -70,11 +70,34 @@ def grab_image(max_w: int = MAX_W):
         mon = sct.monitors[1]
         raw = sct.grab(mon)
         img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+    hidden = mask_secrets(img, mon["left"], mon["top"])
     scale = 1.0
     if img.width > max_w:
         scale = img.width / max_w
         img = img.resize((max_w, round(img.height / scale)), Image.LANCZOS)
+    _state["hidden"] = hidden
     return img, scale, mon["left"], mon["top"]
+
+
+def mask_secrets(img, left: int, top: int) -> list[str]:
+    """Blacks out every visible window with keys, passwords or money in the picture, before it goes anywhere.
+    Fails closed: if the windows cannot be listed on Windows, the whole picture is blacked out."""
+    if not IS_WIN:
+        return []
+    from PIL import ImageDraw
+
+    try:
+        from .windows import sensitive_rects
+
+        rects = sensitive_rects()
+    except Exception:  # noqa: BLE001
+        ImageDraw.Draw(img).rectangle([0, 0, img.width, img.height], fill=(0, 0, 0))
+        return ["(не вдалось перевірити вікна: скрін закрито)"]
+    d = ImageDraw.Draw(img)
+    for title, (l, t, r, b) in rects:
+        d.rectangle([l - left - 2, t - top - 2, r - left + 2, b - top + 2], fill=(0, 0, 0))
+        d.text((max(0, l - left + 10), max(0, t - top + 10)), "приховано Скайнетом", fill=(200, 200, 200))
+    return [t for t, _ in rects]
 
 
 def jpeg(img, quality: int = 60) -> bytes:
@@ -350,6 +373,8 @@ def observe(marks: bool = True, local: bool = False) -> dict:
     remember_window()
     title = title or _state.get("title", "")
     text = f"скрін {img.width}x{img.height}, вікно «{title}»."
+    if _state.get("hidden"):
+        text += f" Закрито чорним особисті вікна ({len(_state['hidden'])}): не намагайся їх читати."
     if marked:
         text += (" Рамки з номерами = елементи: клікай click_element n=номер (точніше за координати). "
                  "Червоні рамки = надсилання/оплата/видалення.\n" + describe(items, title, 80).split("\n", 1)[-1])

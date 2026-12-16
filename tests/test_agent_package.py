@@ -256,3 +256,31 @@ def test_hotkey_parse():
     mods, vk = health.parse_hotkey("ctrl+alt+s")
     assert vk == ord("S") and mods & 0x2 and mods & 0x1
     assert health.parse_hotkey("ctrl+shift+f12")[1] == 0x7B
+
+
+def test_secret_windows_are_blacked_out_even_behind(monkeypatch):
+    from PIL import Image
+
+    monkeypatch.setattr(screen, "IS_WIN", True)
+    monkeypatch.setattr(windows, "sensitive_rects", lambda: [(".env — Блокнот", (100, 50, 300, 150))])
+    img = Image.new("RGB", (400, 200), "white")
+    assert screen.mask_secrets(img, 0, 0) == [".env — Блокнот"]
+    assert img.getpixel((200, 120)) == (0, 0, 0) and img.getpixel((350, 180)) == (255, 255, 255)
+
+    def broken():
+        raise OSError("no windows")
+    monkeypatch.setattr(windows, "sensitive_rects", broken)
+    img = Image.new("RGB", (40, 20), "white")
+    screen.mask_secrets(img, 0, 0)
+    assert img.getpixel((30, 10)) == (0, 0, 0)  # fails closed
+
+
+async def test_failed_last_step_is_shown_even_if_the_model_says_done():
+    @base.tool("fail_test", "test", {}, [], category="internal")
+    def fail_test() -> str:
+        raise base.ToolError("на екрані особисте вікно")
+    fm = FakeModel([("fail_test", {}), "Готово, написав!"])
+    a = agent_mod.Agent(lambda cfg: fm)
+    events, emit = collect()
+    await a.handle("напиши в блокноті", emit)
+    assert any(e["type"] == "note" and "не вдався" in e["text"] for e in events)

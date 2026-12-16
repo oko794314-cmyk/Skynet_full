@@ -163,6 +163,11 @@ def _ready(name: str, label: str) -> str:
         for want in (name, label):
             w = windows.wait_window(want, 8 if want == name else 1)
             if w:
+                if windows.is_sensitive(w[1]):
+                    # e.g. Win11 Notepad restores yesterday's tabs and a .env with keys comes up: hide it, never read it
+                    windows.user32.ShowWindow(w[0], windows.SW["minimize"])
+                    return (f" (програма відновила особисте вікно «{w[1][:30]}» з ключами/паролями: я його згорнув і не "
+                            "дивився; для роботи відкрий нове вікно, напр. press_keys ctrl+n після focus, або скажи людині)")
                 return f" (вікно «{w[1][:50]}» готове)"
     except Exception:  # noqa: BLE001
         return ""

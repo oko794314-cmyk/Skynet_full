@@ -68,6 +68,28 @@ def fg_title() -> str:
     return buf.value
 
 
+def sensitive_rects() -> list[tuple[str, tuple[int, int, int, int]]]:
+    """Every visible, not minimized window whose title shows keys, passwords or money, with its screen rectangle.
+    Screenshots black these out: a .env window behind the calculator must not reach the model either."""
+    if not IS_WIN:
+        return []
+    out: list[tuple[str, tuple[int, int, int, int]]] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def cb(hwnd, _):
+        if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+            return True
+        title = _title(hwnd)
+        if title and is_sensitive(title):
+            r = wintypes.RECT()
+            if user32.GetWindowRect(hwnd, ctypes.byref(r)) and r.right > r.left and r.bottom > r.top:
+                out.append((title, (r.left, r.top, r.right, r.bottom)))
+        return True
+
+    user32.EnumWindows(cb, 0)
+    return out
+
+
 def guard_foreground() -> None:
     t = fg_title()
     if is_sensitive(t):
