@@ -8,9 +8,17 @@ if (-not (Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*
     Start-Process $pyw -ArgumentList "-I `"$AI\qwen-gateway.py`"" -WindowStyle Hidden -RedirectStandardError "$AI\logs\gateway.log"
     Start-Sleep 2
 }
-Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like "$AI\*" -and $_.Name -eq 'cloudflared.exe' } |
-    ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 $log = "$AI\logs\cloudflared.log"
+# A running tunnel keeps its address: a new quick tunnel can take 5-15 minutes to appear in DNS.
+$tunnel = Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like "$AI\*" -and $_.Name -eq 'cloudflared.exe' }
+if ($tunnel -and (Test-Path "$AI\tunnel-url.txt")) {
+    $url = (Get-Content "$AI\tunnel-url.txt" -Raw).Trim()
+    $token = (Get-Content "$AI\gateway-token.txt" -Raw).Trim()
+    Write-Output "Тунель уже працює: $url"
+    Write-Output "Токен:    $token"
+    exit 0
+}
+$tunnel | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 Remove-Item $log -ErrorAction SilentlyContinue
 Start-Process "$AI\cloudflared.exe" -ArgumentList 'tunnel', '--no-autoupdate', '--url', 'http://127.0.0.1:8090', '--logfile', $log -WindowStyle Hidden
 $url = $null
@@ -26,4 +34,4 @@ Write-Output '=== Чат з телефона ==='
 Write-Output 'Сторінка: https://oko794314-cmyk.github.io/Skynet_full/phone-chat/'
 Write-Output "Адреса:   $url"
 Write-Output "Токен:    $token"
-Write-Output 'Ноут має бути увімкнений і не спати. Вимкнути: qwen-remote-off.bat'
+Write-Output 'Нова адреса з''являється в DNS через 5-15 хв. Ноут має бути увімкнений і не спати. Вимкнути: qwen-remote-off.bat'
