@@ -284,3 +284,9 @@ async def test_failed_last_step_is_shown_even_if_the_model_says_done():
     events, emit = collect()
     await a.handle("напиши в блокноті", emit)
     assert any(e["type"] == "note" and "не вдався" in e["text"] for e in events)
+
+
+def test_typing_pieces_keep_every_word():
+    text = "Космос це таємничий простір, і для нас він є загадкою.\nДругий рядок " * 5
+    ps = screen.pieces(text)
+    assert "".join(ps) == text and all(len(x) <= 80 for x in ps) and len(ps) > 3

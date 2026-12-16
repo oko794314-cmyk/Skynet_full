@@ -563,6 +563,19 @@ def scroll(amount: int, x: float = -1, y: float = -1) -> str:
     return f"прокрутив {amount}"
 
 
+def pieces(text: str, size: int = 60) -> list[str]:
+    """Text cut at spaces into pieces of about `size` characters (whole words), nothing lost."""
+    out, cur = [], ""
+    for word in re.findall(r"\S+\s*|\s+", text):
+        if cur and len(cur) + len(word) > size:
+            out.append(cur)
+            cur = ""
+        cur += word
+    if cur:
+        out.append(cur)
+    return out
+
+
 def focused_is_password() -> bool:
     if not IS_WIN:
         return False
@@ -591,13 +604,14 @@ def type_here(text: str, enter: bool = False, keys: bool = False) -> str:
         # (letter-by-letter key events doubled and mixed Cyrillic letters in Win11 Notepad).
         old = w._clip_get()
         try:
-            for piece in re.findall(r"\S+\s*|\s+", text):
+            for piece in pieces(text):
                 check_stop()
                 check_lock()
                 if not w._clip_set(piece.replace("\n", "\r\n")):
                     raise ToolError("буфер обміну зайнятий")
                 w._combo(w.VKEYS["ctrl"], ord("V"))
-                time.sleep(0.06)
+                # the app reads the clipboard a moment after Ctrl+V: setting the next piece too soon lost words
+                time.sleep(0.22)
         finally:
             time.sleep(0.1)
             if old is not None:

@@ -153,6 +153,23 @@ def open_app(name: str) -> str:
     raise ToolError(f"не знайшов програму «{name}» у меню Пуск")
 
 
+def _bring_front(windows, w) -> str:
+    """Windows may keep another app in front (focus-steal lock): bring the new window forward and say honestly."""
+    try:
+        windows.focus(w[0])
+        if windows.user32.GetForegroundWindow() != w[0]:
+            time.sleep(0.4)
+            windows.focus(w[0])
+    except Exception:  # noqa: BLE001
+        pass
+    if windows.user32.GetForegroundWindow() == w[0]:
+        from .screen import remember_window
+
+        remember_window()
+        return f" (вікно «{w[1][:50]}» спереду, готове)"
+    return f" (вікно «{w[1][:50]}» є, але НЕ спереду: зроби window action=focus, потім подивись)"
+
+
 def _ready(name: str, label: str) -> str:
     """Waits (up to 8 s) for the program's window, so the next click or typing does not hit the old window."""
     if sys.platform != "win32":
@@ -168,7 +185,7 @@ def _ready(name: str, label: str) -> str:
                     windows.user32.ShowWindow(w[0], windows.SW["minimize"])
                     return (f" (програма відновила особисте вікно «{w[1][:30]}» з ключами/паролями: я його згорнув і не "
                             "дивився; для роботи відкрий нове вікно, напр. press_keys ctrl+n після focus, або скажи людині)")
-                return f" (вікно «{w[1][:50]}» готове)"
+                return _bring_front(windows, w)
     except Exception:  # noqa: BLE001
         return ""
     return " (вікна ще не видно: перевір через wait або list_windows)"
