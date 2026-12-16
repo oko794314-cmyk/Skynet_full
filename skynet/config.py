@@ -16,6 +16,13 @@ DEFAULTS: dict[str, Any] = {
     "perplexity_key": "",
     "coarena_key": "",
     "coarena_base": "https://coarena.ai/api/v1",
+    # Local Qwen4-35B-A3B through llama.cpp (llama-server, OpenAI-compatible): model name "local/qwen4-35b".
+    # The key is read from local_key_file when local_key is empty; the server is started on demand.
+    "local_key": "",
+    "local_base": "http://127.0.0.1:8080/v1",
+    "local_key_file": r"C:\AI\llama-key.txt",
+    "local_start": r"C:\AI\qwen-start.bat",
+    "local_timeout": 300,
     # Fast model for chat and one-step actions, stronger one for multi-step tasks.
     # A name like "coarena/claude-haiku-5-5" uses Coarena instead of Google.
     # Measured on Svat's PC (2026-12-08, «привіт» with all tools): 3.5-flash-lite minimal 0.7 s,
@@ -62,9 +69,23 @@ def load() -> dict[str, Any]:
         data["gemini_key"] = os.environ.get("GEMINI_API_KEY", "") or os.environ.get("GOOGLE_API_KEY", "")
     if not data["coarena_key"]:
         data["coarena_key"] = os.environ.get("COARENA_API_KEY", "")
+    if not data["local_key"] and data.get("local_key_file"):
+        data["local_key"] = read_key_file(data["local_key_file"])
     if not data["perplexity_key"]:
         data["perplexity_key"] = os.environ.get("PERPLEXITY_API_KEY", "")
     return data
+
+
+def read_key_file(path: str) -> str:
+    """First non-comment line of a key file (llama-server's --api-key-file format), or ""."""
+    try:
+        for line in Path(path).read_text("utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                return line
+    except OSError:
+        pass
+    return ""
 
 
 def save(changes: dict[str, Any]) -> dict[str, Any]:
@@ -86,7 +107,7 @@ def save(changes: dict[str, Any]) -> dict[str, Any]:
 def public(cfg: dict[str, Any]) -> dict[str, Any]:
     """Settings safe to show in the UI: keys are masked."""
     out = dict(cfg)
-    for k in ("gemini_key", "perplexity_key", "coarena_key"):
+    for k in ("gemini_key", "perplexity_key", "coarena_key", "local_key"):
         v = out.get(k) or ""
         out[k] = ("…" + v[-4:]) if v else ""
     return out

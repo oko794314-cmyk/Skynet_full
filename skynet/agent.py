@@ -253,6 +253,18 @@ class Agent:
             cut += 1  # start at a plain user message, never between a call and its result
         self.history = self.history[cut:]
 
+    async def _fit_local(self, model: Any, name: str, system: str, tools: list[dict[str, Any]],
+                         emit: Emit, share: float | None = None) -> None:
+        """The local model holds 16K tokens: before it overflows, older turns become one short summary."""
+        limit = int(llm.LOCAL_CTX * (share or llm.COMPACT_SHARE))
+        if llm.estimate_tokens(system, self.history, tools) <= limit:
+            return
+        api = model._for("local") if hasattr(model, "_for") else model
+        await emit({"type": "note", "text": "Стискаю старі повідомлення, щоб модель не переповнилась"})
+        new = await llm.compact_history(api, llm.split_model(name)[1], system, self.history, tools, limit)
+        if new is not None:
+            self.history = new
+
     def _shrink_old_tools(self, limit: int = 300) -> None:
         """Earlier requests' tool outputs are cut short: they are paid for again on every new call."""
         for m in self.history:
@@ -329,7 +341,10 @@ class Agent:
         heavy = False
         switched = False
         seen: dict[str, int] = {}
+        overflow_retry = False
         for step in range(int(cfg.get("max_steps", 15))):
+            if llm.split_model(name)[0] == "local":
+                await self._fit_local(model, name, system, tool_schemas(groups), emit)
             await emit({"type": "model", "model": name, "thinking": level})
             t0 = time.perf_counter()
             first = None
@@ -351,6 +366,10 @@ class Agent:
             except llm.ModelError as e:
                 # Free keys have a separate limit per model: the other model usually still answers.
                 msg = str(e)
+                if llm.CONTEXT_OVERFLOW in msg and not overflow_retry:
+                    overflow_retry = True  # the estimate was too low: fold harder and ask once more
+                    await self._fit_local(model, name, system, tool_schemas(groups), emit, share=0.4)
+                    continue
                 if not switched and ("overloaded" in msg or "немає моделі" in msg):
                     switched = True
                     other = (cfg["task_model"], cfg.get("task_thinking")) if name == cfg["chat_model"] else \
