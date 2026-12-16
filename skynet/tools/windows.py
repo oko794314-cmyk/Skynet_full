@@ -238,7 +238,11 @@ NEW_DOC = ("без имени", "без імені", "untitled", "безымян
 
 def _clip_get() -> str | None:
     CF_UNICODETEXT = 13
-    if not user32.OpenClipboard(0):
+    for _ in range(10):  # clipboard history or another app may hold it for a moment right after a write
+        if user32.OpenClipboard(0):
+            break
+        time.sleep(0.05)
+    else:
         return None
     try:
         kernel32.GlobalLock.restype = ctypes.c_void_p
