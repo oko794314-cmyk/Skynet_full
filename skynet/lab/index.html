@@ -50,6 +50,10 @@
   .f input, .f select { background:var(--bg); color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:7px 9px; font:inherit; width:100%; }
   .hint { color:var(--dim); font-size:12px; grid-column: 2; margin-top:-4px; }
   .ex { display:grid; grid-template-columns: 26px 1fr 80px 70px 40px; gap:6px; align-items:center; padding:5px 0; border-bottom:1px solid var(--line); }
+  .remind { align-self:flex-start; background:#10263a; border:1px solid #1f4d73; border-radius:12px; padding:10px 13px; }
+  .cat h4 { margin:14px 0 4px; font-size:15px; } .cat .can { color:var(--dim); font-size:13px; margin-bottom:6px; }
+  .cat .tl { display:flex; flex-wrap:wrap; gap:6px; } .cat .tl span { font:12px Consolas, monospace; border:1px solid var(--line); border-radius:6px; padding:2px 7px; }
+  .cat ul { margin:6px 0 0; padding-left:18px; color:var(--dim); font-size:13px; }
   .busy #stop { display:inline-block; } #stop { display:none; }
   .busy #send { display:none; }
 </style>
@@ -60,6 +64,7 @@
   <span id="conn" class="chip off">нема зв'язку</span>
   <span id="mdl" class="chip">—</span>
   <span class="sp"></span>
+  <button id="btnCat">🧰 Вмію</button>
   <button id="btnExam">🧪 Іспит</button>
   <button id="btnNew">↺ Нова розмова</button>
   <button id="btnSet">⚙ Налаштування</button>
@@ -99,6 +104,13 @@
   </div>
 </div></div>
 
+<div class="modal" id="mCat"><div class="box cat">
+  <h2>🧰 Що вмію <span id="catCount" style="color:var(--dim);font-size:13px;font-weight:400"></span></h2>
+  <div id="catLegend" style="color:var(--dim);font-size:12px"></div>
+  <div id="cat"></div>
+  <div style="display:flex;justify-content:flex-end;margin-top:14px"><button onclick="hide('mCat')">Закрити</button></div>
+</div></div>
+
 <div class="modal" id="mExam"><div class="box">
   <h2>Іспит</h2>
   <div style="color:var(--dim);font-size:13px;margin-bottom:8px">Натисни ▶ біля задачі. Час рахується до кінця відповіді. Результат перевір очима й постав ✓.</div>
@@ -116,7 +128,9 @@ const EXAM = [
   ['зроби презентацію про космос на 5 слайдів', 40], ['зроби таблицю витрат за місяць з підсумком', 30],
   ['які сеанси в кіно на завтра', 30], ['запусти калькулятор, хром і блокнот', 3],
   ['відкрий блокнот і напиши в ньому привіт від Скайнета', 10], ['згорни все', 1],
-  ['яскравість 70', 1], ['що зараз на екрані?', 15], ['відкрий налаштування звуку і скажи, який пристрій вибрано', 20], ['(натисни Стоп під час задачі 5)', 1],
+  ['яскравість 70', 1], ['що зараз на екрані?', 15], ['відкрий налаштування звуку і скажи, який пристрій вибрано', 20],
+  ['що ти вмієш', 1], ['скільки буде 15% від 2400', 5], ['нагадай через 2 хвилини попити води', 5], ['скільки місця на дисках', 5],
+  ['які програми зараз найбільше гальмують ПК', 10], ['які найбільші файли в Завантаженнях', 20], ['(натисни Стоп під час задачі 5)', 1],
 ];
 
 function esc(s) { return String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
@@ -143,6 +157,16 @@ function on(ev) {
     case 'hello':
       $('mdl').textContent = ev.chat_model + ' / ' + ev.task_model;
       if (!ev.has_key) add('note', 'Немає ключа моделі (Gemini або Coarena). Відкрий ⚙ Налаштування. Протоколи й швидкі команди працюють і без нього.');
+      if (ev.stop_hotkey) $('stop').title = 'Стоп: ' + ev.stop_hotkey.toUpperCase() + ' (працює завжди) або мишку в лівий верхній кут';
+      if (ev.unfinished && !$('resume')) {
+        const d = document.createElement('div'); d.className = 'card'; d.id = 'resume';
+        d.innerHTML = `<b>Незавершена задача</b><div>${esc(ev.unfinished)}</div>`;
+        const b = document.createElement('button'); b.textContent = '▶ Продовжити';
+        b.onclick = () => { ws.send(JSON.stringify({type:'resume'})); d.remove(); };
+        const n = document.createElement('button'); n.textContent = 'Не треба';
+        n.onclick = () => d.remove();
+        d.append(b, n); chat.appendChild(d);
+      }
       break;
     case 'user': add('me', ev.text); newRun(ev.text); botEl = null; document.body.classList.add('busy'); break;
     case 'route': line('⚡', 'ok', esc(ev.how) + (ev.name ? ': ' + esc(ev.name) : '') + ' (без ШІ)'); break;
@@ -160,6 +184,10 @@ function on(ev) {
       line(ev.ok ? '✓' : '✗', ev.ok ? 'ok' : 'bad', `<b>${esc(ev.tool)}</b><span class="res">${esc(ev.result)}</span>${img}`, ev.ms);
       botEl = null; break; }
     case 'approve': approve(ev); break;
+    case 'reminder': case 'notify': {
+      const d = document.createElement('div'); d.className = 'remind';
+      d.innerHTML = `<b>${esc(ev.title || 'Скайнет')}</b><div>${esc(ev.text)}</div>`;
+      chat.appendChild(d); chat.scrollTop = chat.scrollHeight; break; }
     case 'note': add('note', ev.text); line('ℹ', 'wait', esc(ev.text)); break;
     case 'error': add('err', '⚠ ' + ev.text); line('✗', 'bad', esc(ev.text)); break;
     case 'stopped': add('note', 'Зупинено.'); line('■', 'bad', 'зупинено'); break;
@@ -174,8 +202,14 @@ function on(ev) {
 
 function approve(ev) {
   const d = document.createElement('div'); d.className = 'card';
-  const what = {open_app:'відкрити програму', close_app:'закрити програму', write_file:'записати файл', make_presentation:'створити презентацію', make_spreadsheet:'створити таблицю', make_document:'створити документ'}[ev.tool] || ev.tool;
-  d.innerHTML = `<div>🔐 Дозволиш <b>${esc(what)}</b>?</div><div class="res">${esc(args(ev.args))}</div><div class="row"></div>`;
+  const what = {open_app:'відкрити програму', close_app:'закрити програму', write_file:'записати файл', make_presentation:'створити презентацію',
+    make_spreadsheet:'створити таблицю', make_document:'створити документ', edit_spreadsheet:'змінити таблицю', delete_path:'видалити в Кошик',
+    copy_path:'скопіювати', move_path:'перемістити', make_folder:'створити теку', zip_files:'запакувати', unzip_file:'розпакувати',
+    download_file:'завантажити файл', run_command:'виконати команду', kill_process:'завершити процес', power:'живлення ПК',
+    type_text:'надрукувати текст', press_keys:'натиснути клавіші', click:'клікнути мишкою', click_element:'натиснути кнопку',
+    click_sequence:'натиснути кнопки', type_here:'надрукувати текст', drag:'перетягнути мишкою', browser_click:'натиснути на сайті', browser_type:'ввести на сайті', lock_pc:'заблокувати ПК', open_path:'запустити файл'}[ev.tool] || ev.tool;
+  const icon = ev.level === 'always' ? '🔴' : '🟡';
+  d.innerHTML = `<div>${icon} Дозволиш <b>${esc(what)}</b>?</div><div class="res">${esc(args(ev.args))}</div><div class="row"></div>`;
   const row = d.querySelector('.row');
   const btn = (label, dec, cls) => { const b = document.createElement('button'); b.textContent = label; if (cls) b.className = cls;
     b.onclick = () => { ws.send(JSON.stringify({type:'approve', id: ev.id, decision: dec})); row.innerHTML = `<span class="${dec==='no'?'bad':'ok'}">${label}</span>`; }; row.appendChild(b); };
@@ -219,6 +253,16 @@ function examDone(ms) {
   el.textContent = (ms/1000).toFixed(1) + 'с'; el.style.color = ms/1000 <= EXAM[i][1] ? 'var(--ok)' : 'var(--bad)';
 }
 $('btnExam').onclick = () => show('mExam');
+$('btnCat').onclick = async () => {
+  const c = await (await fetch('/catalog')).json();
+  const L = {free:'🟢', session:'🟡', always:'🔴'};
+  $('catCount').textContent = `${c.count} інструментів`;
+  $('catLegend').textContent = Object.values(c.levels).join(' · ');
+  $('cat').innerHTML = c.sections.map(s => `<h4>${s.icon} ${esc(s.title)}</h4><div class="can">${esc(s.can)}</div>
+    <div class="tl">${s.tools.map(t => `<span title="${esc(t.description)}">${L[t.level]} ${esc(t.name)}</span>`).join('')}</div>`).join('')
+    + `<h4>🚫 Чого не вмію або не роблю сам</h4><ul>${c.cannot.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`;
+  show('mCat');
+};
 renderExam();
 connect();
 </script>

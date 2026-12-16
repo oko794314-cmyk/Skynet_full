@@ -6,7 +6,9 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from .base import FREE, SESSION, ToolError, tool
+from .base import FREE, SESSION, ToolError, tool, section
+
+section(__name__, "system")
 
 IS_WIN = sys.platform == "win32"
 
@@ -48,7 +50,7 @@ def set_brightness(percent: int) -> str:
 
 
 @tool("audio_devices", "Пристрої звуку: які є і який вибрано для виводу (без кліків у налаштуваннях).",
-      {}, [], level=FREE, timeout=10)
+      {}, [], level=FREE, timeout=10, category="media")
 def audio_devices() -> str:
     if not IS_WIN:
         raise ToolError("працює лише на Windows")
@@ -96,7 +98,7 @@ def open_settings(page: str) -> str:
 
 
 @tool("save_screenshot", "Зберегти скрін екрана в Картинки/Skynet (для людини, не для перегляду моделлю).",
-      {}, [], level=FREE, timeout=10)
+      {}, [], level=FREE, timeout=10, category="screen")
 def save_screenshot() -> str:
     from .screen import grab
 

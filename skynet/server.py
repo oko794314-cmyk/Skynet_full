@@ -9,9 +9,9 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 
-from . import config, llm, protocols
+from . import catalog, config, health, llm, protocols
 from .agent import Agent
-from .tools import base
+from .tools import base, reminders, sysinfo
 
 LAB = Path(__file__).parent / "lab"
 ALLOWED_ORIGINS = ("http://127.0.0.1", "http://localhost")
@@ -25,6 +25,36 @@ async def warm_up() -> None:
     from .tools import pc
 
     asyncio.get_running_loop().run_in_executor(None, pc.app_index)
+    global reminder_task, unfinished
+    reminder_task = asyncio.create_task(reminders.loop(fire_reminder))
+    unfinished = agent.load_checkpoint()  # the conversation (and an unfinished task) survive a restart
+    loop = asyncio.get_running_loop()
+    hotkey = config.load().get("stop_hotkey") or ""
+    if hotkey:
+        try:
+            health.start_hotkey(hotkey, lambda: loop.call_soon_threadsafe(stop_all))
+        except ValueError:
+            pass
+
+
+def stop_all() -> None:
+    """Stop button, Stop hotkey or the mouse corner: everything ends, nothing waits for the model."""
+    base.STOP.set()
+    if task and not task.done():
+        task.cancel()
+    for aid in list(agent.pending):
+        agent.answer(aid, "no")
+
+
+async def fire_reminder(r: dict[str, Any]) -> None:
+    """A reminder came due: the corner notification, a sound, and a card in the Lab."""
+    title = "⏰ Нагадування" + (" (пропущене, поки Скайнет був закритий)" if r.get("missed") else "")
+    await broadcast({"type": "reminder", "title": title, "text": r["text"], "id": r.get("id")})
+    await asyncio.to_thread(sysinfo.toast, title, r["text"])
+
+
+reminder_task: asyncio.Task | None = None
+unfinished = ""
 agent = Agent()
 sockets: set[WebSocket] = set()
 task: asyncio.Task | None = None
@@ -76,7 +106,13 @@ async def models():
 
 @app.get("/tools")
 async def tools():
-    return [{"name": t.name, "description": t.description, "level": t.level} for t in base.REGISTRY.values()]
+    return [{"name": t.name, "description": t.description, "level": t.level, "category": t.category}
+            for t in base.REGISTRY.values()]
+
+
+@app.get("/catalog")
+async def get_catalog():
+    return catalog.as_json()
 
 
 @app.get("/protocols")
@@ -97,19 +133,24 @@ async def run_text(text: str) -> None:
         await broadcast({"type": "note", "text": "Ще виконую попередню задачу. Натисни «Стоп», щоб перервати."})
         return
     await broadcast({"type": "user", "text": text})
+    base.STOP.clear()
     task = asyncio.create_task(go())
 
 
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
+    global unfinished
     if not origin_ok(ws.headers.get("origin")):
         await ws.close(code=1008)
         return
     await ws.accept()
     sockets.add(ws)
     cfg = config.load()
-    await ws.send_text(json.dumps({"type": "hello", "has_key": bool(cfg["gemini_key"] or cfg["coarena_key"]),
-                                   "chat_model": cfg["chat_model"], "task_model": cfg["task_model"]}))
+    await ws.send_text(json.dumps({"type": "hello", "has_key": bool(cfg["gemini_key"] or cfg["coarena_key"]
+                                                                    or cfg["chat_model"].startswith("local/")),
+                                   "chat_model": cfg["chat_model"], "task_model": cfg["task_model"],
+                                   "unfinished": unfinished, "stop_hotkey": cfg.get("stop_hotkey", ""),
+                                   "health": health.status()}, ensure_ascii=False))
     try:
         while True:
             msg = json.loads(await ws.receive_text())
@@ -117,10 +158,11 @@ async def ws_endpoint(ws: WebSocket):
             if kind == "say" and str(msg.get("text", "")).strip():
                 await run_text(str(msg["text"]).strip())
             elif kind == "stop":
-                if task and not task.done():
-                    task.cancel()
-                for aid in list(agent.pending):
-                    agent.answer(aid, "no")
+                stop_all()
+            elif kind == "resume":
+                if unfinished:
+                    text, unfinished = unfinished, ""
+                    await run_text(f"Продовжуй незавершену задачу: «{text}». Спершу подивись, що зараз на екрані.")
             elif kind == "approve":
                 agent.answer(str(msg.get("id")), str(msg.get("decision")))
             elif kind == "reset":

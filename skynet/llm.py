@@ -13,7 +13,9 @@ format, so a conversation can move between providers:
 from __future__ import annotations
 
 import asyncio
+import os
 import json
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
@@ -23,7 +25,15 @@ import httpx
 from .tools.base import ToolError
 
 RETRY_STATUS = {429, 500, 502, 503, 504}
-PROVIDERS = {"coarena": ("coarena_key", "coarena_base")}
+PROVIDERS = {"coarena": ("coarena_key", "coarena_base"), "local": ("local_key", "local_base")}
+# Thinking levels that switch on the local model's reasoning; anything else (minimal, low, none) keeps it off.
+LOCAL_THINKING = {"medium", "high"}
+# The local server holds this many tokens (qwen-start: -c 16384); history is folded into a summary at COMPACT_SHARE.
+LOCAL_CTX = 16384
+COMPACT_SHARE = 0.68
+IMAGE_TOKENS = 1200  # rough cost of one screenshot
+CONTEXT_OVERFLOW = "context overflow"
+OVERFLOW_HINTS = re.compile(r"context|exceed|n_ctx|too long|too many tokens", re.I)
 
 
 @dataclass
@@ -254,19 +264,64 @@ def to_openai(system: str, history: list[dict[str, Any]]) -> list[dict[str, Any]
     return msgs
 
 
+async def local_up(base: str, timeout: float = 3) -> bool:
+    """Is llama-server answering? Its /health lives next to /v1."""
+    root = base.rstrip("/").removesuffix("/v1")
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as http:
+            r = await http.get(f"{root}/health")
+        return r.status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
+async def start_local(base: str, script: str, wait: float = 180) -> bool:
+    """Runs the start script (it starts llama-server hidden and returns) and waits for /health."""
+    if await local_up(base):
+        return True
+    if not script:
+        return False
+    try:
+        proc = await asyncio.create_subprocess_exec("cmd", "/c", script, stdout=asyncio.subprocess.DEVNULL,
+                                                    stderr=asyncio.subprocess.DEVNULL,
+                                                    creationflags=0x08000000 if os.name == "nt" else 0)  # no console
+    except OSError:
+        return False
+    loop = asyncio.get_running_loop()
+    end = loop.time() + wait
+    while loop.time() < end:
+        if await local_up(base):
+            return True
+        if proc.returncode not in (None, 0):
+            return False
+        await asyncio.sleep(2)
+    return False
+
+
 class OpenAICompat:
-    def __init__(self, provider: str, key: str, base: str, timeout: float = 40):
+    def __init__(self, provider: str, key: str, base: str, timeout: float = 40, start: str = ""):
         self.provider, self.key, self.base, self.timeout = provider, key, base.rstrip("/"), timeout
+        self.local = provider == "local"
+        self.start = start
 
     async def stream(self, model: str, thinking: str | None, system: str, history: list[dict[str, Any]],
                      tools: list[dict[str, Any]]) -> AsyncIterator[dict[str, Any]]:
-        if not self.key:
+        if not self.key and not self.local:
             raise ModelError(f"немає ключа {self.provider}: додай його в Налаштуваннях")
         body: dict[str, Any] = {"model": model, "messages": to_openai(system, history), "stream": True,
                                 "stream_options": {"include_usage": True}}
         if tools:
             body["tools"] = [{"type": "function", "function": t} for t in tools]
-        headers = {"Authorization": f"Bearer {self.key}"}
+        if self.local:
+            # Qwen thinks by default; for chat and tools it only costs time. Turn it on for medium/high.
+            think = (thinking or "") in LOCAL_THINKING
+            body["chat_template_kwargs"] = {"enable_thinking": think}
+            body["max_tokens"] = 4096 if think else 2048  # a looping answer cannot eat the whole context
+            if not await local_up(self.base):
+                yield {"type": "retry", "reason": "запускаю локальну модель Qwen (до 1 хв)"}
+                if not await start_local(self.base, self.start):
+                    raise ModelError("локальна модель не запустилась: перевір C:\\AI\\qwen-start.bat і логи в C:\\AI\\logs")
+        headers = {"Authorization": f"Bearer {self.key}"} if self.key else {}
         retries = 0
         while True:
             turn = Turn(model=f"{self.provider}/{model}")
@@ -313,8 +368,14 @@ class OpenAICompat:
                     try:
                         args = json.loads(c["args"]) if c["args"].strip() else {}
                     except ValueError:
-                        args = {}
+                        args = loose_json(c["args"])
                     turn.calls.append({"id": c["id"] or make_call_id(), "name": c["name"], "args": args})
+                if not turn.calls and ("<tool_call>" in turn.text or "<function=" in turn.text):
+                    # The server did not parse the model's call (a long answer, a template quirk): parse it here.
+                    known = {t["name"] for t in tools}
+                    clean, found = parse_text_calls(turn.text, known)
+                    if found:
+                        turn.text, turn.calls = clean, found
                 yield {"type": "done", "turn": turn}
                 return
             except TimeoutError:
@@ -328,6 +389,8 @@ class OpenAICompat:
                     yield {"type": "retry", "reason": f"{code}: {self.provider} перевантажений або ліміт, пробую ще раз"}
                     await asyncio.sleep(retries * 1.5)
                     continue
+                if code == 400 and OVERFLOW_HINTS.search(str(e)):
+                    raise ModelError(f"{CONTEXT_OVERFLOW}: {self.provider}/{model} {str(e)[:150]}") from None
                 if code == 403 and "terms" in str(e).lower():
                     raise ModelError(f"{self.provider}: спершу прийми умови Model API на сайті ({str(e)[:120]})") from None
                 if code in (401, 403):
@@ -344,6 +407,158 @@ class OpenAICompat:
                 await asyncio.sleep(1)
 
 
+# ---- Tool calls written as text (Qwen / Hermes style) ------------------------------------
+
+_TC_JSON = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
+_TC_XML = re.compile(r"<function=([\w.-]+)>(.*?)</function>", re.S)
+_TC_PARAM = re.compile(r"<parameter=([\w.-]+)>\s*(.*?)\s*</parameter>", re.S)
+
+
+def loose_json(s: str) -> dict[str, Any]:
+    """Best effort for slightly broken JSON arguments (single quotes, trailing commas, a cut-off brace)."""
+    s = (s or "").strip()
+    if not s:
+        return {}
+    for attempt in (s, s + "}", re.sub(r",\s*([}\]])", r"\1", s), s.replace("'", '"')):
+        try:
+            v = json.loads(attempt)
+            return v if isinstance(v, dict) else {}
+        except ValueError:
+            continue
+    return {}
+
+
+def parse_text_calls(text: str, known: set[str] | None = None) -> tuple[str, list[dict[str, Any]]]:
+    """Finds <tool_call>{"name", "arguments"}</tool_call> and <function=x><parameter=y>v</parameter></function>
+    blocks in an answer. Returns (the text without them, the calls). Unknown tool names are ignored."""
+    calls: list[dict[str, Any]] = []
+    for m in _TC_JSON.finditer(text):
+        d = loose_json(m.group(1))
+        name = d.get("name") or (d.get("function") or {}).get("name")
+        args = d.get("arguments", d.get("parameters", {}))
+        if isinstance(args, str):
+            args = loose_json(args)
+        if name and (not known or name in known):
+            calls.append({"id": make_call_id(), "name": name, "args": args if isinstance(args, dict) else {}})
+    for m in _TC_XML.finditer(text):
+        name = m.group(1)
+        args: dict[str, Any] = {}
+        for pm in _TC_PARAM.finditer(m.group(2)):
+            raw = pm.group(2)
+            try:
+                args[pm.group(1)] = json.loads(raw)
+            except ValueError:
+                args[pm.group(1)] = raw
+        if not known or name in known:
+            calls.append({"id": make_call_id(), "name": name, "args": args})
+    clean = _TC_XML.sub("", _TC_JSON.sub("", text))
+    clean = re.sub(r"</?tool_call>", "", clean).strip()
+    return clean, calls
+
+
+# ---- Context compaction (local model: 16K tokens) -------------------------------
+
+def estimate_tokens(system: str, history: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> int:
+    """Rough token count of a request: ~3.5 characters a token for mixed Ukrainian/JSON, plus screenshots."""
+    chars = len(system) + len(json.dumps(tools or [], ensure_ascii=False))
+    images = 0
+    for m in history:
+        chars += len(m.get("text") or "") + 8
+        for c in m.get("calls", []):
+            chars += len(c["name"]) + len(json.dumps(c["args"], ensure_ascii=False)) + 20
+        for r in m.get("results", []):
+            out = r["output"]
+            chars += len(out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)) + 20
+            images += 1 if r.get("image") else 0
+    return int(chars / 3.5) + images * IMAGE_TOKENS
+
+
+def _blocks(history: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Splits history into units that must stay together: an assistant turn with calls plus its tool results."""
+    out: list[list[dict[str, Any]]] = []
+    for m in history:
+        if m["role"] == "tool" and out and out[-1][-1]["role"] == "assistant" and out[-1][-1].get("calls"):
+            out[-1].append(m)
+        else:
+            out.append([m])
+    return out
+
+
+def plan_compaction(system: str, history: list[dict[str, Any]], tools: list[dict[str, Any]],
+                    limit: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]] | None:
+    """Which messages to fold into a summary so the request fits in `limit` tokens.
+
+    Returns (old, task, recent): `old` goes into the summary; `task` is the latest user message, kept word for word
+    when it is not already in `recent`; `recent` are the newest whole blocks (never a call without its result).
+    None when nothing needs folding or nothing can be folded."""
+    if estimate_tokens(system, history, tools) <= limit:
+        return None
+    blocks = _blocks(history)
+    last_user = max((i for i, b in enumerate(blocks) if b[0]["role"] == "user"), default=None)
+    budget = limit * 0.6 - estimate_tokens(system, [], tools)  # room for verbatim messages after the summary
+    keep: list[list[dict[str, Any]]] = []
+    for b in reversed(blocks):  # newest blocks first, as many as fit, at least one
+        if keep and estimate_tokens("", [m for k in keep for m in k] + b) > budget:
+            break
+        keep.insert(0, b)
+    first_kept = len(blocks) - len(keep)
+    if first_kept == 0:
+        return None
+    task: list[dict[str, Any]] = []
+    if last_user is not None and last_user < first_kept:
+        task = blocks[last_user]
+    old = [m for i, b in enumerate(blocks[:first_kept]) if i != last_user or not task for m in b]
+    if not old:
+        return None
+    return old, task, [m for b in keep for m in b]
+
+
+def transcript(msgs: list[dict[str, Any]], cap: int = 2000) -> str:
+    lines = []
+    for m in msgs:
+        if m["role"] == "user":
+            lines.append("Людина: " + (m.get("text") or ""))
+        elif m["role"] == "assistant":
+            if m.get("text"):
+                lines.append("Skynet: " + m["text"])
+            for c in m.get("calls", []):
+                lines.append(f"Skynet викликав {c['name']}({json.dumps(c['args'], ensure_ascii=False)[:200]})")
+        elif m["role"] == "tool":
+            for r in m["results"]:
+                out = r["output"] if isinstance(r["output"], str) else json.dumps(r["output"], ensure_ascii=False)
+                lines.append(f"Результат {r['name']}: {out[:cap]}")
+    return "\n".join(lines)
+
+
+SUMMARY_PROMPT = ("Стисни цю частину розмови людини з Skynet (помічником на ПК) у короткий зміст українською, "
+                  "до 200 слів. Збережи: що людина хоче, факти, імена, шляхи до файлів, числа, що вже зроблено "
+                  "(які інструменти спрацювали чи ні) і що ще не завершено. Без вступу.")
+
+
+async def compact_history(model_api: Any, model: str, system: str, history: list[dict[str, Any]],
+                          tools: list[dict[str, Any]], limit: int) -> list[dict[str, Any]] | None:
+    """Folds older turns into one summary message so the next request fits. Returns the new history, or None."""
+    plan = plan_compaction(system, history, tools, limit)
+    if plan is None:
+        return None
+    old, task, recent = plan
+    text = transcript(old, 500)
+    if len(text) > 30000:  # keep how it started and the latest part; the middle matters least
+        text = text[:8000] + "\n…\n" + text[-22000:]
+    summary = ""
+    try:
+        async for ev in model_api.stream(model, None, SUMMARY_PROMPT, [{"role": "user", "text": text}], []):
+            if ev["type"] == "done":
+                summary = ev["turn"].text.strip()
+    except ModelError:
+        summary = ""
+    if not summary:  # the model could not summarise: keep the newest lines of the old part as they are
+        summary = "(стислий запис) " + transcript(old, 300)[-2500:]
+    head = [{"role": "user", "text": "[Короткий зміст попередньої частини розмови]\n" + summary},
+            {"role": "assistant", "text": "Зрозумів, продовжую з цього місця.", "calls": [], "provider": "compact"}]
+    return head + task + recent
+
+
 class Router:
     """Sends each call to the provider its model name points to."""
 
@@ -358,7 +573,11 @@ class Router:
                 self._cache[provider] = Gemini(self.cfg.get("gemini_key", ""), t)
             else:
                 key_f, base_f = PROVIDERS[provider]
-                self._cache[provider] = OpenAICompat(provider, self.cfg.get(key_f, ""), self.cfg.get(base_f, ""), t)
+                if provider == "local":
+                    self._cache[provider] = OpenAICompat(provider, self.cfg.get(key_f, ""), self.cfg.get(base_f, ""),
+                                                         self.cfg.get("local_timeout", 300), self.cfg.get("local_start", ""))
+                else:
+                    self._cache[provider] = OpenAICompat(provider, self.cfg.get(key_f, ""), self.cfg.get(base_f, ""), t)
         return self._cache[provider]
 
     def stream(self, model: str, thinking: str | None, system: str, history: list[dict[str, Any]],

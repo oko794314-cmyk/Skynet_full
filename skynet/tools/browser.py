@@ -11,13 +11,17 @@ import re
 from typing import Any
 
 from .. import config
-from .base import Context, FREE, SESSION, ToolError, tool
+from .base import ALWAYS, STOP, Stopped, ToolError, tool, section
+
+section(__name__, "web")
 
 _pw = None
 _ctx = None
 _page = None
 _lock = asyncio.Lock()
 block_popups = False
+_labels: dict[str, str] = {}  # ref -> label from the last snapshot, for the send/pay/delete check
+_last_url = ""
 
 SNAPSHOT_JS = r"""
 (prefix) => {
@@ -103,8 +107,51 @@ async def goto(url: str, wait: str = "domcontentloaded"):
     return p
 
 
-async def snapshot(p=None, text_chars: int = 1500) -> str:
+async def settle(p=None, max_wait: float = 8.0) -> None:
+    """Waits for the page instead of a fixed pause: loaded, network quiet, and the text stopped changing."""
     p = p or await page()
+    loop = asyncio.get_running_loop()
+    end = loop.time() + max_wait
+    try:
+        await p.wait_for_load_state("load", timeout=int(max_wait * 1000))
+    except Exception:
+        pass
+    try:
+        await p.wait_for_load_state("networkidle", timeout=2500)
+    except Exception:
+        pass
+    prev = -1
+    while loop.time() < end:
+        if STOP.is_set():
+            raise Stopped("зупинено людиною (Стоп)")
+        try:
+            n = await asyncio.wait_for(p.evaluate("document.body ? document.body.innerText.length : 0"), 2)
+        except Exception:
+            return
+        if n == prev and n > 0:
+            return
+        prev = n
+        await asyncio.sleep(0.4)
+
+
+SEND_SITES = re.compile(r"web\.telegram|mail\.google|outlook\.|web\.whatsapp|messenger\.com|discord\.com|instagram\.com/direct|"
+                        r"viber|slack\.com|teams\.microsoft|x\.com/messages|facebook\.com/messages", re.I)
+
+
+def _danger_click(args: dict[str, Any]) -> str | None:
+    from .screen import risky
+
+    return ALWAYS if risky(_labels.get(str(args.get("ref", "")).strip("[] "), "")) else None
+
+
+def _danger_type(args: dict[str, Any]) -> str | None:
+    return ALWAYS if args.get("submit") and SEND_SITES.search(_last_url) else None
+
+
+async def snapshot(p=None, text_chars: int = 1500) -> str:
+    global _last_url
+    p = p or await page()
+    _last_url = p.url
     lines = [f"Сторінка: {await p.title()} — {p.url}"]
     for i, fr in enumerate(p.frames):
         try:
@@ -115,6 +162,10 @@ async def snapshot(p=None, text_chars: int = 1500) -> str:
             if i:
                 lines.append(f"— у вставці {i} ({fr.url[:60]}):")
             lines.extend(items)
+            for it in items:
+                m = re.match(r"\[([^\]]+)\] (.*)", it)
+                if m:
+                    _labels[m.group(1)] = m.group(2)
     try:
         text = await asyncio.wait_for(p.evaluate("document.body ? document.body.innerText : ''"), 4)
         text = " ".join(text.split())[:text_chars]
@@ -140,7 +191,7 @@ async def locate(ref: str):
       {"url": {"type": "string"}}, ["url"], heavy=True, timeout=40)
 async def browser_open(url: str) -> str:
     p = await goto(url)
-    await asyncio.sleep(1.0)
+    await settle(p)
     return await snapshot(p)
 
 
@@ -150,8 +201,9 @@ async def browser_read() -> str:
     return await snapshot()
 
 
-@tool("browser_click", "Натиснути елемент сторінки за номером з browser_read.",
-      {"ref": {"type": "string", "description": "номер, напр. 12 або f1-3"}}, ["ref"], heavy=True, timeout=25)
+@tool("browser_click", "Натиснути елемент сторінки за номером з browser_read. Сам чекає, поки сторінка догрузиться.",
+      {"ref": {"type": "string", "description": "номер, напр. 12 або f1-3"}}, ["ref"], heavy=True, timeout=30,
+      danger=_danger_click)
 async def browser_click(ref: str) -> str:
     loc = await locate(ref.strip("[] "))
     try:
@@ -159,19 +211,21 @@ async def browser_click(ref: str) -> str:
         await loc.click(timeout=6000)
     except Exception:
         await loc.click(timeout=4000, force=True)
-    await asyncio.sleep(1.2)
+    await asyncio.sleep(0.4)
+    await settle(max_wait=6)
     return await snapshot()
 
 
 @tool("browser_type", "Ввести текст у поле за номером; submit=true натискає Enter.",
       {"ref": {"type": "string"}, "text": {"type": "string"}, "submit": {"type": "boolean"}},
-      ["ref", "text"], heavy=True, timeout=25)
+      ["ref", "text"], heavy=True, timeout=30, danger=_danger_type)
 async def browser_type(ref: str, text: str, submit: bool = False) -> str:
     loc = await locate(ref.strip("[] "))
     await loc.fill(text, timeout=6000)
     if submit:
         await loc.press("Enter")
-        await asyncio.sleep(1.5)
+        await asyncio.sleep(0.4)
+        await settle(max_wait=6)
     return await snapshot()
 
 
@@ -389,12 +443,12 @@ async def play_fullscreen(p, settle: float = 2.0, wait_ads: float = 45.0) -> str
 
 
 @tool("video_fullscreen", "Розгорнути відео на поточній сторінці браузера Скайнета на весь екран і запустити.",
-      {}, [], timeout=45)
+      {}, [], timeout=45, category="media")
 async def video_fullscreen() -> str:
     return await play_fullscreen(await page())
 
 
-@tool("exit_fullscreen", "Вийти з повного екрана в браузері Скайнета.", {}, [], timeout=10)
+@tool("exit_fullscreen", "Вийти з повного екрана в браузері Скайнета.", {}, [], timeout=10, category="media")
 async def exit_fullscreen() -> str:
     p = await page()
     await window_state(p, "maximized")
