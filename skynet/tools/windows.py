@@ -8,7 +8,7 @@ import re
 import sys
 import time
 
-from .base import FREE, SESSION, ToolError, tool, section
+from .base import ALWAYS, FREE, SESSION, ToolError, check_stop, tool, section
 
 section(__name__, "apps")
 from .pc import _TRANSLIT, spoken_to_app
@@ -191,7 +191,7 @@ def list_windows() -> str:
     return "\n".join(f"{t}  [{p}]" for _, t, p in ws[:30]) or "немає вікон"
 
 
-@tool("window", "Дія з вікнами: minimize_all (згорнути все / показати робочий стіл), restore_all, або для одного вікна: focus, minimize, maximize, restore, close.",
+@tool("window", "Вікна: minimize_all (робочий стіл), restore_all, або для одного вікна focus, minimize, maximize, restore, close.",
       {"action": {"type": "string", "enum": ["minimize_all", "restore_all", "focus", "minimize", "maximize", "restore", "close"]},
        "name": {"type": "string", "description": "назва програми чи частина заголовка вікна (для одного вікна)"}},
       ["action"], level=FREE, timeout=15)
@@ -293,15 +293,22 @@ def _combo(*vks: int) -> None:
     _send([_key(k) for k in vks] + [_key(k, True) for k in reversed(vks)])
 
 
-@tool("type_text", "Надрукувати текст у вікно програми (напр. Блокнот). Чекає, поки вікно відкриється. enter=true натискає Enter в кінці.",
+def _danger_type_text(args: dict) -> str | None:
+    from .screen import MESSENGERS
+
+    return ALWAYS if args.get("enter") and MESSENGERS.search(str(args.get("window", ""))) else None
+
+
+@tool("type_text", "Надрукувати текст у вікно програми (напр. Блокнот), сам чекає вікно. enter=true: Enter в кінці.",
       {"text": {"type": "string"}, "window": {"type": "string", "description": "назва програми/вікна, куди друкувати"},
-       "enter": {"type": "boolean"}}, ["text", "window"], level=SESSION, timeout=30)
+       "enter": {"type": "boolean"}}, ["text", "window"], level=SESSION, timeout=30, danger=_danger_type_text)
 def type_text(text: str, window: str, enter: bool = False) -> str:
     _need_win()
     w = wait_window(window, 10)
     if not w:
         raise ToolError(f"не бачу вікна «{window}», спершу відкрий програму")
     h, title, pname = w
+    check_stop()
     focus(h)
     if user32.GetForegroundWindow() != h:
         time.sleep(0.4)
@@ -315,6 +322,10 @@ def type_text(text: str, window: str, enter: bool = False) -> str:
         h = user32.GetForegroundWindow()
         if not any(x in _title(h).lower() for x in NEW_DOC):
             raise ToolError("не вдалось відкрити нову вкладку Блокнота, текст не друкував")
+    from .screen import focused_is_password, remember_window
+
+    if focused_is_password():
+        raise ToolError("курсор у полі пароля: пароль вводить людина сама, Скайнет його не друкує")
     # Paste through the clipboard: letter-by-letter typing loses characters in Win11 apps.
     old = _clip_get()
     if not _clip_set(text.replace("\r\n", "\n").replace("\n", "\r\n")):
@@ -330,13 +341,31 @@ def type_text(text: str, window: str, enter: bool = False) -> str:
         time.sleep(0.1)
         if old is not None:
             _clip_set(old)
+    remember_window()
     return f"надрукував {len(text)} символів у «{_title(h) or title}»"
 
 
-@tool("press_keys", "Натиснути комбінацію клавіш, напр. 'ctrl+s', 'alt+tab', 'win+d', 'ctrl+shift+esc'. window: куди (необов'язково).",
-      {"keys": {"type": "string"}, "window": {"type": "string"}}, ["keys"], level=SESSION, timeout=15)
+def _danger_keys(args: dict) -> str | None:
+    """Enter in a messenger sends; Delete in Explorer deletes files: both always ask."""
+    keys = str(args.get("keys", "")).lower().replace(" ", "").split("+")
+    title = str(args.get("window") or "") or fg_title()
+    from .screen import MESSENGERS
+
+    if "enter" in keys and MESSENGERS.search(title):
+        return ALWAYS
+    if ("delete" in keys or "del" in keys) and ("shift" in keys or re.search(r"провідник|explorer|проводник", title, re.I)
+                                                 or "\\" in title or ":\\" in title):
+        return ALWAYS
+    return None
+
+
+@tool("press_keys", "Натиснути комбінацію клавіш, напр. 'ctrl+s', 'alt+tab', 'win+d', 'ctrl+shift+esc', 'enter', 'f5'. window: куди (необов'язково).",
+      {"keys": {"type": "string"}, "window": {"type": "string"}}, ["keys"], level=SESSION, timeout=15, danger=_danger_keys)
 def press_keys(keys: str, window: str = "") -> str:
     _need_win()
+    from .screen import check_lock, stop_if_corner
+
+    stop_if_corner()
     vks = []
     for part in keys.lower().replace(" ", "").split("+"):
         if part in VKEYS:
@@ -350,6 +379,11 @@ def press_keys(keys: str, window: str = "") -> str:
         if not w:
             raise ToolError(f"не бачу вікна «{window}»")
         focus(w[0])
+        from .screen import remember_window
+
+        remember_window()  # Skynet chose this window itself
+    else:
+        check_lock()
     guard_foreground()
     _send([_key(k) for k in vks] + [_key(k, True) for k in reversed(vks)])
     return f"натиснув {keys}"

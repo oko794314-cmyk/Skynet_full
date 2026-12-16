@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import re
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
@@ -85,6 +87,70 @@ def level_for(t: Tool, args: dict[str, Any]) -> str:
 
 class ToolError(Exception):
     """A tool failed in a way the model should hear about in plain words."""
+
+
+# ---- Stop: one flag every long tool checks, set by the Stop button, the hotkey or the mouse corner ----
+STOP = threading.Event()
+
+
+class Stopped(ToolError):
+    """The person pressed Stop: the task ends at once."""
+
+
+def check_stop() -> None:
+    """Long tools call this between steps (each click, key, page wait), so Stop works inside a tool too."""
+    if STOP.is_set():
+        raise Stopped("зупинено людиною (Стоп)")
+
+
+def sleep(seconds: float) -> None:
+    """time.sleep that wakes up on Stop."""
+    if STOP.wait(max(0.0, seconds)):
+        raise Stopped("зупинено людиною (Стоп)")
+
+
+# ---- Secrets never reach the model or the log -----------------------------------------
+_CARD = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
+_SECRET_KV = re.compile(r"(?i)\b(парол\w*|password|passwd|pwd|pin|пін|cvv|cvc|код\s+підтвердження|otp|token|api[_ -]?key|секрет\w*|secret)"
+                        r"(\s*[:=]\s*)(\S{3,})")
+_KEYLIKE = re.compile(r"\b(?:sk|pk|rk|ghp|gho|xox[abp]|AIza)[-_A-Za-z0-9]{16,}\b")
+
+
+def _luhn(digits: str) -> bool:
+    total, alt = 0, False
+    for ch in reversed(digits):
+        d = int(ch)
+        if alt:
+            d *= 2
+            if d > 9:
+                d -= 9
+        total += d
+        alt = not alt
+    return total % 10 == 0
+
+
+def redact(text: str) -> str:
+    """Masks card numbers (Luhn-valid), «пароль: …»-style values and API keys in any text."""
+    if not isinstance(text, str) or not text:
+        return text
+
+    def card(m: re.Match) -> str:
+        digits = re.sub(r"\D", "", m.group(0))
+        return "[картка ****" + digits[-4:] + "]" if 13 <= len(digits) <= 19 and _luhn(digits) else m.group(0)
+
+    text = _CARD.sub(card, text)
+    text = _SECRET_KV.sub(lambda m: m.group(1) + m.group(2) + "[приховано]", text)
+    return _KEYLIKE.sub("[ключ приховано]", text)
+
+
+def redact_any(v: Any) -> Any:
+    if isinstance(v, str):
+        return redact(v)
+    if isinstance(v, dict):
+        return {k: (v[k] if k == "image" else redact_any(v[k])) for k in v}
+    if isinstance(v, list):
+        return [redact_any(x) for x in v]
+    return v
 
 
 MAX_TEXT = 100_000  # no argument string longer than this, whatever the schema says
@@ -197,6 +263,6 @@ async def run(t: Tool, args: dict[str, Any], ctx: Context) -> Any:
     else:
         coro = asyncio.to_thread(t.func, **clean)
     try:
-        return cap(await asyncio.wait_for(coro, t.timeout))
+        return redact_any(cap(await asyncio.wait_for(coro, t.timeout)))
     except asyncio.TimeoutError:
         raise ToolError(f"не встиг за {int(t.timeout)} с") from None

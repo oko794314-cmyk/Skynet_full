@@ -368,8 +368,14 @@ class OpenAICompat:
                     try:
                         args = json.loads(c["args"]) if c["args"].strip() else {}
                     except ValueError:
-                        args = {}
+                        args = loose_json(c["args"])
                     turn.calls.append({"id": c["id"] or make_call_id(), "name": c["name"], "args": args})
+                if not turn.calls and ("<tool_call>" in turn.text or "<function=" in turn.text):
+                    # The server did not parse the model's call (a long answer, a template quirk): parse it here.
+                    known = {t["name"] for t in tools}
+                    clean, found = parse_text_calls(turn.text, known)
+                    if found:
+                        turn.text, turn.calls = clean, found
                 yield {"type": "done", "turn": turn}
                 return
             except TimeoutError:
@@ -399,6 +405,55 @@ class OpenAICompat:
                     raise ModelError(f"немає зв'язку з {self.provider}: {str(e)[:150]}") from None
                 retries += 1
                 await asyncio.sleep(1)
+
+
+# ---- Tool calls written as text (Qwen / Hermes style) ------------------------------------
+
+_TC_JSON = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
+_TC_XML = re.compile(r"<function=([\w.-]+)>(.*?)</function>", re.S)
+_TC_PARAM = re.compile(r"<parameter=([\w.-]+)>\s*(.*?)\s*</parameter>", re.S)
+
+
+def loose_json(s: str) -> dict[str, Any]:
+    """Best effort for slightly broken JSON arguments (single quotes, trailing commas, a cut-off brace)."""
+    s = (s or "").strip()
+    if not s:
+        return {}
+    for attempt in (s, s + "}", re.sub(r",\s*([}\]])", r"\1", s), s.replace("'", '"')):
+        try:
+            v = json.loads(attempt)
+            return v if isinstance(v, dict) else {}
+        except ValueError:
+            continue
+    return {}
+
+
+def parse_text_calls(text: str, known: set[str] | None = None) -> tuple[str, list[dict[str, Any]]]:
+    """Finds <tool_call>{"name", "arguments"}</tool_call> and <function=x><parameter=y>v</parameter></function>
+    blocks in an answer. Returns (the text without them, the calls). Unknown tool names are ignored."""
+    calls: list[dict[str, Any]] = []
+    for m in _TC_JSON.finditer(text):
+        d = loose_json(m.group(1))
+        name = d.get("name") or (d.get("function") or {}).get("name")
+        args = d.get("arguments", d.get("parameters", {}))
+        if isinstance(args, str):
+            args = loose_json(args)
+        if name and (not known or name in known):
+            calls.append({"id": make_call_id(), "name": name, "args": args if isinstance(args, dict) else {}})
+    for m in _TC_XML.finditer(text):
+        name = m.group(1)
+        args: dict[str, Any] = {}
+        for pm in _TC_PARAM.finditer(m.group(2)):
+            raw = pm.group(2)
+            try:
+                args[pm.group(1)] = json.loads(raw)
+            except ValueError:
+                args[pm.group(1)] = raw
+        if not known or name in known:
+            calls.append({"id": make_call_id(), "name": name, "args": args})
+    clean = _TC_XML.sub("", _TC_JSON.sub("", text))
+    clean = re.sub(r"</?tool_call>", "", clean).strip()
+    return clean, calls
 
 
 # ---- Context compaction (local model: 16K tokens) -------------------------------

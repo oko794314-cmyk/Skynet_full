@@ -32,7 +32,22 @@ DEFAULTS: dict[str, Any] = {
     "task_model": "gemini-3.1-flash-lite",
     "task_thinking": "low",
     "film_site": "uaserials.com",
-    "max_steps": 15,
+    "max_steps": 30,  # computer-use tasks take many small steps (look, click, look)
+    # After a click or typing Skynet looks again by itself: "image" (screenshot with marks), "text" (UI Automation,
+    # cheap), "off", or "auto": image for cloud models, text for the local one (each picture costs it ~25 s).
+    "auto_look": "auto",
+    "local_screen_thinking": "medium",  # local Qwen thinks on screen tasks (checking clicks); off for chat
+    "coord_mode": "pixels",  # "norm1000" for models that answer coordinates on a 0..1000 grid
+    "stop_hotkey": "ctrl+alt+s",  # works without the model, even while Skynet holds the mouse
+    # Memory vault (Obsidian-style Markdown notes); empty = Documents/Skynet/Пам'ять
+    "vault_dir": "",
+    "history_turns": 6,  # requests kept word for word in the chat; older ones live in the vault's journal
+    # Laptop care: the local model loads the CPU and GPU hard.
+    "local_on_battery": "cloud",
+    "cloud_fallback": "gemini-3.1-flash-lite",  # cloud: use the cloud model on battery; allow: keep local; pause: wait for the charger
+    "gpu_temp_pause": 85,   # °C: stop sending work to the local model until it cools down
+    "gpu_temp_resume": 76,
+    "battery_low": 25,      # %: below this on battery, long tasks stop and ask
     "model_timeout": 40,
     "browser_channel": "chrome",  # chrome | msedge | chromium
     "documents_dir": "",  # empty = ~/Documents/Skynet

@@ -157,6 +157,16 @@ function on(ev) {
     case 'hello':
       $('mdl').textContent = ev.chat_model + ' / ' + ev.task_model;
       if (!ev.has_key) add('note', 'Немає ключа моделі (Gemini або Coarena). Відкрий ⚙ Налаштування. Протоколи й швидкі команди працюють і без нього.');
+      if (ev.stop_hotkey) $('stop').title = 'Стоп: ' + ev.stop_hotkey.toUpperCase() + ' (працює завжди) або мишку в лівий верхній кут';
+      if (ev.unfinished && !$('resume')) {
+        const d = document.createElement('div'); d.className = 'card'; d.id = 'resume';
+        d.innerHTML = `<b>Незавершена задача</b><div>${esc(ev.unfinished)}</div>`;
+        const b = document.createElement('button'); b.textContent = '▶ Продовжити';
+        b.onclick = () => { ws.send(JSON.stringify({type:'resume'})); d.remove(); };
+        const n = document.createElement('button'); n.textContent = 'Не треба';
+        n.onclick = () => d.remove();
+        d.append(b, n); chat.appendChild(d);
+      }
       break;
     case 'user': add('me', ev.text); newRun(ev.text); botEl = null; document.body.classList.add('busy'); break;
     case 'route': line('⚡', 'ok', esc(ev.how) + (ev.name ? ': ' + esc(ev.name) : '') + ' (без ШІ)'); break;
@@ -196,7 +206,8 @@ function approve(ev) {
     make_spreadsheet:'створити таблицю', make_document:'створити документ', edit_spreadsheet:'змінити таблицю', delete_path:'видалити в Кошик',
     copy_path:'скопіювати', move_path:'перемістити', make_folder:'створити теку', zip_files:'запакувати', unzip_file:'розпакувати',
     download_file:'завантажити файл', run_command:'виконати команду', kill_process:'завершити процес', power:'живлення ПК',
-    type_text:'надрукувати текст', press_keys:'натиснути клавіші', lock_pc:'заблокувати ПК', open_path:'запустити файл'}[ev.tool] || ev.tool;
+    type_text:'надрукувати текст', press_keys:'натиснути клавіші', click:'клікнути мишкою', click_element:'натиснути кнопку',
+    click_sequence:'натиснути кнопки', type_here:'надрукувати текст', drag:'перетягнути мишкою', browser_click:'натиснути на сайті', browser_type:'ввести на сайті', lock_pc:'заблокувати ПК', open_path:'запустити файл'}[ev.tool] || ev.tool;
   const icon = ev.level === 'always' ? '🔴' : '🟡';
   d.innerHTML = `<div>${icon} Дозволиш <b>${esc(what)}</b>?</div><div class="res">${esc(args(ev.args))}</div><div class="row"></div>`;
   const row = d.querySelector('.row');

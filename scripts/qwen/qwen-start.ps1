@@ -39,7 +39,10 @@ $sargs = @(
     '--api-key-file', $KeyFile, '--metrics', '--log-file', "$Logs\llama-server.log"
 )
 if (Test-Path $Mmproj) { $sargs += @('--mmproj', $Mmproj, '--no-mmproj-offload', '--image-max-tokens', '1024') }
-Start-Process $Server -ArgumentList $sargs -WindowStyle Hidden -RedirectStandardOutput "$Logs\server-out.log" -RedirectStandardError "$Logs\server-err.log" | Out-Null
+$proc = Start-Process $Server -ArgumentList $sargs -WindowStyle Hidden -PassThru -RedirectStandardOutput "$Logs\server-out.log" -RedirectStandardError "$Logs\server-err.log"
+# Laptop care: below-normal priority keeps the mouse, the browser and Skynet's window smooth while Qwen works,
+# and costs nothing when the PC is otherwise idle.
+try { $proc.PriorityClass = 'BelowNormal' } catch { }
 
 for ($i = 0; $i -lt 90; $i++) {
     Start-Sleep 2

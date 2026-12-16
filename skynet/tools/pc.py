@@ -145,12 +145,28 @@ def open_app(name: str) -> str:
     hit = find_app(name)
     if hit:
         _launch(hit[1])
-        return f"відкрито: {hit[0]}"
+        return f"відкрито: {hit[0]}" + _ready(name, hit[0])
     builtin = BUILTIN.get(spoken_to_app(name))
     if builtin:
         _launch(builtin)
-        return f"відкрито: {name}"
+        return f"відкрито: {name}" + _ready(name, name)
     raise ToolError(f"не знайшов програму «{name}» у меню Пуск")
+
+
+def _ready(name: str, label: str) -> str:
+    """Waits (up to 8 s) for the program's window, so the next click or typing does not hit the old window."""
+    if sys.platform != "win32":
+        return ""
+    try:
+        from . import windows
+
+        for want in (name, label):
+            w = windows.wait_window(want, 8 if want == name else 1)
+            if w:
+                return f" (вікно «{w[1][:50]}» готове)"
+    except Exception:  # noqa: BLE001
+        return ""
+    return " (вікна ще не видно: перевір через wait або list_windows)"
 
 
 def _proc_names(name: str) -> set[str]:
