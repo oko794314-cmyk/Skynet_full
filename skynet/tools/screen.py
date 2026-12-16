@@ -12,7 +12,9 @@ import sys
 import time
 from typing import Any
 
-from .base import FREE, SESSION, ToolError, tool
+from .base import FREE, SESSION, ToolError, tool, section
+
+section(__name__, "screen")
 
 IS_WIN = sys.platform == "win32"
 MAX_W = 1366  # wide enough to read text, small enough to be cheap
@@ -103,6 +105,22 @@ KIND_UA = {"ButtonControl": "кнопка", "MenuItemControl": "меню", "List
 def ui_elements(window: str = "") -> str:
     if not IS_WIN:
         raise ToolError("працює лише на Windows")
+    # The window can close or change while it is being read (a file opening, a dialog): COM then
+    # reports «server unavailable». One short retry fixes it; a second failure is told plainly.
+    for attempt in range(2):
+        try:
+            return _ui_elements(window)
+        except ToolError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            if type(e).__name__ != "COMError" and "COMError" not in repr(e):
+                raise
+            if attempt == 0:
+                time.sleep(0.7)
+    raise ToolError("вікно змінилось, поки я його читав; спробуй ще раз або зроби screenshot")
+
+
+def _ui_elements(window: str = "") -> str:
     import uiautomation as auto  # type: ignore
 
     with auto.UIAutomationInitializerInThread():

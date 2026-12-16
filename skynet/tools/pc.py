@@ -9,7 +9,9 @@ import sys
 import time
 from pathlib import Path
 
-from .base import FREE, SESSION, ToolError, tool
+from .base import FREE, SESSION, ToolError, tool, section
+
+section(__name__, "apps")
 
 IS_WIN = sys.platform == "win32"
 
@@ -162,16 +164,26 @@ def _proc_names(name: str) -> set[str]:
 def close_app(name: str) -> str:
     import psutil
 
+    from .sysinfo import PROTECTED_PROCS
+
     wants = _proc_names(name)
+    if not any(len(w) >= 3 for w in wants):
+        raise ToolError("назва закоротка, напиши повну назву програми")
     closed = set()
+    me = {os.getpid(), os.getppid()}
     for p in psutil.process_iter(["name"]):
-        pname = norm(p.info.get("name") or "")
-        if any(w and (pname == w or pname.startswith(w)) for w in wants):
-            try:
-                p.terminate()
-                closed.add(pname)
-            except Exception:
-                pass
+        raw = (p.info.get("name") or "").lower()
+        pname = norm(raw)
+        # «chrome» closes chrome.exe, never csrss.exe because it starts with «c»
+        if not any(len(w) >= 3 and (pname == w or pname.startswith(w)) for w in wants):
+            continue
+        if raw in PROTECTED_PROCS or pname + ".exe" in PROTECTED_PROCS or p.pid in me:
+            continue
+        try:
+            p.terminate()
+            closed.add(pname)
+        except Exception:
+            pass
     if not closed:
         return f"«{name}» не запущено"
     return "закрито: " + ", ".join(sorted(closed))
@@ -193,7 +205,7 @@ def _endpoint():
 
 
 @tool("set_volume", "Поставити гучність системи у відсотках (0–100).",
-      {"percent": {"type": "integer", "description": "0–100"}}, ["percent"], level=FREE, timeout=5)
+      {"percent": {"type": "integer", "description": "0–100"}}, ["percent"], level=FREE, timeout=5, category="media")
 def set_volume(percent: int) -> str:
     if not IS_WIN:
         raise ToolError("гучність працює лише на Windows")
@@ -215,7 +227,7 @@ VK = {"play_pause": 0xB3, "next": 0xB0, "previous": 0xB1, "stop": 0xB2, "mute": 
 
 
 @tool("media_key", "Медіа-клавіша: пауза/продовжити, наступний, попередній трек, вимкнути звук.",
-      {"action": {"type": "string", "enum": list(VK)}}, ["action"], level=FREE, timeout=5)
+      {"action": {"type": "string", "enum": list(VK)}}, ["action"], level=FREE, timeout=5, category="media")
 def media_key(action: str) -> str:
     if not IS_WIN:
         raise ToolError("медіа-клавіші працюють лише на Windows")
@@ -228,7 +240,7 @@ def media_key(action: str) -> str:
 
 
 @tool("open_url", "Відкрити сайт людині в браузері Скайнета (не в її особистому браузері). Щоб прочитати сторінку самому, краще fetch_page.",
-      {"url": {"type": "string"}}, ["url"], level=FREE, timeout=30)
+      {"url": {"type": "string"}}, ["url"], level=FREE, timeout=30, category="web")
 async def open_url(url: str) -> str:
     # Never the person's own browser: it holds their logins, keys and open tabs.
     from . import browser

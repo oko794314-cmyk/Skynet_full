@@ -8,7 +8,9 @@ import re
 import sys
 import time
 
-from .base import FREE, SESSION, ToolError, tool
+from .base import FREE, SESSION, ToolError, tool, section
+
+section(__name__, "apps")
 from .pc import _TRANSLIT, spoken_to_app
 
 IS_WIN = sys.platform == "win32"
@@ -236,7 +238,11 @@ NEW_DOC = ("без имени", "без імені", "untitled", "безымян
 
 def _clip_get() -> str | None:
     CF_UNICODETEXT = 13
-    if not user32.OpenClipboard(0):
+    for _ in range(10):  # clipboard history or another app may hold it for a moment right after a write
+        if user32.OpenClipboard(0):
+            break
+        time.sleep(0.05)
+    else:
         return None
     try:
         kernel32.GlobalLock.restype = ctypes.c_void_p

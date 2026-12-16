@@ -11,7 +11,9 @@ import re
 from typing import Any
 
 from .. import config
-from .base import Context, FREE, SESSION, ToolError, tool
+from .base import Context, FREE, SESSION, ToolError, tool, section
+
+section(__name__, "web")
 
 _pw = None
 _ctx = None
@@ -389,12 +391,12 @@ async def play_fullscreen(p, settle: float = 2.0, wait_ads: float = 45.0) -> str
 
 
 @tool("video_fullscreen", "Розгорнути відео на поточній сторінці браузера Скайнета на весь екран і запустити.",
-      {}, [], timeout=45)
+      {}, [], timeout=45, category="media")
 async def video_fullscreen() -> str:
     return await play_fullscreen(await page())
 
 
-@tool("exit_fullscreen", "Вийти з повного екрана в браузері Скайнета.", {}, [], timeout=10)
+@tool("exit_fullscreen", "Вийти з повного екрана в браузері Скайнета.", {}, [], timeout=10, category="media")
 async def exit_fullscreen() -> str:
     p = await page()
     await window_state(p, "maximized")

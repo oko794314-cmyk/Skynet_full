@@ -38,7 +38,20 @@ def main() -> None:
     ap = argparse.ArgumentParser(prog="skynet")
     ap.add_argument("--port", type=int, default=PORT)
     ap.add_argument("--no-window", action="store_true")
+    ap.add_argument("--catalog", action="store_true", help="надрукувати каталог інструментів (Markdown)")
+    ap.add_argument("--doctor", action="store_true", help="перевірити всі безпечні інструменти на цьому ПК")
     a = ap.parse_args()
+    if a.catalog:
+        from . import agent  # noqa: F401  registers every tool
+        from . import catalog
+
+        sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
+        print(catalog.markdown())
+        return
+    if a.doctor:
+        from . import doctor
+
+        sys.exit(doctor.main())
     import uvicorn
 
     from .tools.screen import dpi_aware

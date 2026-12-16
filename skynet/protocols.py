@@ -11,7 +11,9 @@ from typing import Any
 
 from . import config
 from .tools import base
-from .tools.base import FREE, ToolError, tool
+from .tools.base import FREE, ToolError, tool, section
+
+section(__name__, "memory")
 
 _lock = threading.Lock()
 
@@ -71,12 +73,16 @@ def match(text: str, items: list[dict[str, Any]] | None = None) -> dict[str, Any
 SPLIT = re.compile(r"\s*(?:,|;|\bі\b|\bй\b|\bта\b|\bа також\b|\bі ще\b)\s*")
 MINIMIZE_ALL = {"згорни все", "згорни всі вікна", "згорни вікна", "згорни всі вкладки", "покажи робочий стіл",
                 "сховай всі вікна", "сховай все", "робочий стіл"}
+CAPABILITY_PHRASES = {"що ти вмієш", "що вмієш", "що ти можеш", "що ти не вмієш", "твої можливості", "можливості",
+                      "що ти вмієш робити", "список можливостей", "допомога", "help", "що вмієш і не вмієш"}
 RESTORE_ALL = {"поверни вікна", "розгорни все", "розгорни всі вікна", "поверни всі вікна"}
 
 
 def quick(text: str) -> list[tuple[str, dict[str, Any]]] | None:
     """A plain command that needs no thinking: a list of (tool, args), or None."""
     t = clean(text)
+    if t in CAPABILITY_PHRASES:
+        return [("capabilities", {})]
     m = re.fullmatch(r"(?:постав |зроби |встанови )?(?:гучність|звук)(?: на)? (\d{1,3})(?: ?%| відсотків)?", t)
     if m:
         return [("set_volume", {"percent": int(m.group(1))})]
@@ -125,7 +131,7 @@ async def run(p: dict[str, Any], ctx: base.Context) -> list[tuple[str, str]]:
         if t is None:
             results.append((step.get("tool", "?"), "немає такої дії"))
             continue
-        if t.level == base.ALWAYS:
+        if base.level_for(t, dict(step.get("args", {}))) == base.ALWAYS:
             results.append((t.name, "пропущено: потребує окремого дозволу"))
             continue
         try:
