@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import tempfile
 
@@ -467,3 +468,50 @@ async def test_web_search_falls_back_to_duckduckgo(monkeypatch):
     ctx = base.Context(cfg={"perplexity_key": "", "gemini_key": ""})
     out = await web.web_search("курс долара", ctx)
     assert "41,50" in out and "minfin.com.ua" in out
+
+
+async def test_local_qwen_provider_thinking_off_and_autostart(monkeypatch):
+    import httpx
+
+    assert llm.split_model("local/qwen4-35b") == ("local", "qwen4-35b")
+    sse = 'data: {"choices":[{"delta":{"content":"Привіт"}}]}\ndata: [DONE]\n'
+    seen = {}
+
+    def handler(request):
+        seen["auth"] = request.headers.get("authorization")
+        seen["body"] = json.loads(request.read())
+        return httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    state = {"up": False, "started": 0}
+
+    async def fake_up(base, timeout=3):
+        return state["up"]
+
+    async def fake_start(base, script, wait=180):
+        state["started"] += 1
+        state["up"] = True
+        return True
+
+    monkeypatch.setattr(llm, "local_up", fake_up)
+    monkeypatch.setattr(llm, "start_local", fake_start)
+    m = llm.Router({"local_key": "", "local_base": "http://127.0.0.1:8080/v1", "local_start": "x.bat",
+                    "local_timeout": 300})._for("local")
+    evs = [e async for e in m.stream("qwen4-35b", "minimal", "sys", [{"role": "user", "text": "привіт"}], [])]
+    assert evs[0]["type"] == "retry" and state["started"] == 1
+    assert evs[-1]["turn"].text == "Привіт" and evs[-1]["turn"].model == "local/qwen4-35b"
+    assert seen["auth"] is None and seen["body"]["chat_template_kwargs"] == {"enable_thinking": False}
+    evs = [e async for e in m.stream("qwen4-35b", "high", "sys", [{"role": "user", "text": "складне"}], [])]
+    assert state["started"] == 1 and seen["body"]["chat_template_kwargs"] == {"enable_thinking": True}
+
+
+def test_local_key_is_read_from_file(tmp_path, monkeypatch):
+    from skynet import config
+
+    f = tmp_path / "key.txt"
+    f.write_text("# llama-server key\nsecret123\n", "utf-8")
+    monkeypatch.setenv("SKYNET_HOME", str(tmp_path))
+    config.save({"local_key_file": str(f)})
+    cfg = config.load()
+    assert cfg["local_key"] == "secret123" and config.public(cfg)["local_key"] == "…t123"

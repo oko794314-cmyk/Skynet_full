@@ -13,6 +13,7 @@ format, so a conversation can move between providers:
 from __future__ import annotations
 
 import asyncio
+import os
 import json
 import uuid
 from dataclasses import dataclass, field
@@ -23,7 +24,9 @@ import httpx
 from .tools.base import ToolError
 
 RETRY_STATUS = {429, 500, 502, 503, 504}
-PROVIDERS = {"coarena": ("coarena_key", "coarena_base")}
+PROVIDERS = {"coarena": ("coarena_key", "coarena_base"), "local": ("local_key", "local_base")}
+# Thinking levels that switch on the local model's reasoning; anything else (minimal, low, none) keeps it off.
+LOCAL_THINKING = {"medium", "high"}
 
 
 @dataclass
@@ -254,19 +257,62 @@ def to_openai(system: str, history: list[dict[str, Any]]) -> list[dict[str, Any]
     return msgs
 
 
+async def local_up(base: str, timeout: float = 3) -> bool:
+    """Is llama-server answering? Its /health lives next to /v1."""
+    root = base.rstrip("/").removesuffix("/v1")
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as http:
+            r = await http.get(f"{root}/health")
+        return r.status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
+async def start_local(base: str, script: str, wait: float = 180) -> bool:
+    """Runs the start script (it starts llama-server hidden and returns) and waits for /health."""
+    if await local_up(base):
+        return True
+    if not script:
+        return False
+    try:
+        proc = await asyncio.create_subprocess_exec("cmd", "/c", script, stdout=asyncio.subprocess.DEVNULL,
+                                                    stderr=asyncio.subprocess.DEVNULL,
+                                                    creationflags=0x08000000 if os.name == "nt" else 0)  # no console
+    except OSError:
+        return False
+    loop = asyncio.get_running_loop()
+    end = loop.time() + wait
+    while loop.time() < end:
+        if await local_up(base):
+            return True
+        if proc.returncode not in (None, 0):
+            return False
+        await asyncio.sleep(2)
+    return False
+
+
 class OpenAICompat:
-    def __init__(self, provider: str, key: str, base: str, timeout: float = 40):
+    def __init__(self, provider: str, key: str, base: str, timeout: float = 40, start: str = ""):
         self.provider, self.key, self.base, self.timeout = provider, key, base.rstrip("/"), timeout
+        self.local = provider == "local"
+        self.start = start
 
     async def stream(self, model: str, thinking: str | None, system: str, history: list[dict[str, Any]],
                      tools: list[dict[str, Any]]) -> AsyncIterator[dict[str, Any]]:
-        if not self.key:
+        if not self.key and not self.local:
             raise ModelError(f"немає ключа {self.provider}: додай його в Налаштуваннях")
         body: dict[str, Any] = {"model": model, "messages": to_openai(system, history), "stream": True,
                                 "stream_options": {"include_usage": True}}
         if tools:
             body["tools"] = [{"type": "function", "function": t} for t in tools]
-        headers = {"Authorization": f"Bearer {self.key}"}
+        if self.local:
+            # Qwen thinks by default; for chat and tools it only costs time. Turn it on for medium/high.
+            body["chat_template_kwargs"] = {"enable_thinking": (thinking or "") in LOCAL_THINKING}
+            if not await local_up(self.base):
+                yield {"type": "retry", "reason": "запускаю локальну модель Qwen (до 1 хв)"}
+                if not await start_local(self.base, self.start):
+                    raise ModelError("локальна модель не запустилась: перевір C:\\AI\\qwen-start.bat і логи в C:\\AI\\logs")
+        headers = {"Authorization": f"Bearer {self.key}"} if self.key else {}
         retries = 0
         while True:
             turn = Turn(model=f"{self.provider}/{model}")
@@ -358,7 +404,11 @@ class Router:
                 self._cache[provider] = Gemini(self.cfg.get("gemini_key", ""), t)
             else:
                 key_f, base_f = PROVIDERS[provider]
-                self._cache[provider] = OpenAICompat(provider, self.cfg.get(key_f, ""), self.cfg.get(base_f, ""), t)
+                if provider == "local":
+                    self._cache[provider] = OpenAICompat(provider, self.cfg.get(key_f, ""), self.cfg.get(base_f, ""),
+                                                         self.cfg.get("local_timeout", 300), self.cfg.get("local_start", ""))
+                else:
+                    self._cache[provider] = OpenAICompat(provider, self.cfg.get(key_f, ""), self.cfg.get(base_f, ""), t)
         return self._cache[provider]
 
     def stream(self, model: str, thinking: str | None, system: str, history: list[dict[str, Any]],
