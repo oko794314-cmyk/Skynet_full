@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import os
 import json
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
@@ -27,6 +28,12 @@ RETRY_STATUS = {429, 500, 502, 503, 504}
 PROVIDERS = {"coarena": ("coarena_key", "coarena_base"), "local": ("local_key", "local_base")}
 # Thinking levels that switch on the local model's reasoning; anything else (minimal, low, none) keeps it off.
 LOCAL_THINKING = {"medium", "high"}
+# The local server holds this many tokens (qwen-start: -c 16384); history is folded into a summary at COMPACT_SHARE.
+LOCAL_CTX = 16384
+COMPACT_SHARE = 0.68
+IMAGE_TOKENS = 1200  # rough cost of one screenshot
+CONTEXT_OVERFLOW = "context overflow"
+OVERFLOW_HINTS = re.compile(r"context|exceed|n_ctx|too long|too many tokens", re.I)
 
 
 @dataclass
@@ -307,7 +314,9 @@ class OpenAICompat:
             body["tools"] = [{"type": "function", "function": t} for t in tools]
         if self.local:
             # Qwen thinks by default; for chat and tools it only costs time. Turn it on for medium/high.
-            body["chat_template_kwargs"] = {"enable_thinking": (thinking or "") in LOCAL_THINKING}
+            think = (thinking or "") in LOCAL_THINKING
+            body["chat_template_kwargs"] = {"enable_thinking": think}
+            body["max_tokens"] = 4096 if think else 2048  # a looping answer cannot eat the whole context
             if not await local_up(self.base):
                 yield {"type": "retry", "reason": "запускаю локальну модель Qwen (до 1 хв)"}
                 if not await start_local(self.base, self.start):
@@ -374,6 +383,8 @@ class OpenAICompat:
                     yield {"type": "retry", "reason": f"{code}: {self.provider} перевантажений або ліміт, пробую ще раз"}
                     await asyncio.sleep(retries * 1.5)
                     continue
+                if code == 400 and OVERFLOW_HINTS.search(str(e)):
+                    raise ModelError(f"{CONTEXT_OVERFLOW}: {self.provider}/{model} {str(e)[:150]}") from None
                 if code == 403 and "terms" in str(e).lower():
                     raise ModelError(f"{self.provider}: спершу прийми умови Model API на сайті ({str(e)[:120]})") from None
                 if code in (401, 403):
@@ -388,6 +399,109 @@ class OpenAICompat:
                     raise ModelError(f"немає зв'язку з {self.provider}: {str(e)[:150]}") from None
                 retries += 1
                 await asyncio.sleep(1)
+
+
+# ---- Context compaction (local model: 16K tokens) -------------------------------
+
+def estimate_tokens(system: str, history: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> int:
+    """Rough token count of a request: ~3.5 characters a token for mixed Ukrainian/JSON, plus screenshots."""
+    chars = len(system) + len(json.dumps(tools or [], ensure_ascii=False))
+    images = 0
+    for m in history:
+        chars += len(m.get("text") or "") + 8
+        for c in m.get("calls", []):
+            chars += len(c["name"]) + len(json.dumps(c["args"], ensure_ascii=False)) + 20
+        for r in m.get("results", []):
+            out = r["output"]
+            chars += len(out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)) + 20
+            images += 1 if r.get("image") else 0
+    return int(chars / 3.5) + images * IMAGE_TOKENS
+
+
+def _blocks(history: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Splits history into units that must stay together: an assistant turn with calls plus its tool results."""
+    out: list[list[dict[str, Any]]] = []
+    for m in history:
+        if m["role"] == "tool" and out and out[-1][-1]["role"] == "assistant" and out[-1][-1].get("calls"):
+            out[-1].append(m)
+        else:
+            out.append([m])
+    return out
+
+
+def plan_compaction(system: str, history: list[dict[str, Any]], tools: list[dict[str, Any]],
+                    limit: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]] | None:
+    """Which messages to fold into a summary so the request fits in `limit` tokens.
+
+    Returns (old, task, recent): `old` goes into the summary; `task` is the latest user message, kept word for word
+    when it is not already in `recent`; `recent` are the newest whole blocks (never a call without its result).
+    None when nothing needs folding or nothing can be folded."""
+    if estimate_tokens(system, history, tools) <= limit:
+        return None
+    blocks = _blocks(history)
+    last_user = max((i for i, b in enumerate(blocks) if b[0]["role"] == "user"), default=None)
+    budget = limit * 0.6 - estimate_tokens(system, [], tools)  # room for verbatim messages after the summary
+    keep: list[list[dict[str, Any]]] = []
+    for b in reversed(blocks):  # newest blocks first, as many as fit, at least one
+        if keep and estimate_tokens("", [m for k in keep for m in k] + b) > budget:
+            break
+        keep.insert(0, b)
+    first_kept = len(blocks) - len(keep)
+    if first_kept == 0:
+        return None
+    task: list[dict[str, Any]] = []
+    if last_user is not None and last_user < first_kept:
+        task = blocks[last_user]
+    old = [m for i, b in enumerate(blocks[:first_kept]) if i != last_user or not task for m in b]
+    if not old:
+        return None
+    return old, task, [m for b in keep for m in b]
+
+
+def transcript(msgs: list[dict[str, Any]], cap: int = 2000) -> str:
+    lines = []
+    for m in msgs:
+        if m["role"] == "user":
+            lines.append("Людина: " + (m.get("text") or ""))
+        elif m["role"] == "assistant":
+            if m.get("text"):
+                lines.append("Skynet: " + m["text"])
+            for c in m.get("calls", []):
+                lines.append(f"Skynet викликав {c['name']}({json.dumps(c['args'], ensure_ascii=False)[:200]})")
+        elif m["role"] == "tool":
+            for r in m["results"]:
+                out = r["output"] if isinstance(r["output"], str) else json.dumps(r["output"], ensure_ascii=False)
+                lines.append(f"Результат {r['name']}: {out[:cap]}")
+    return "\n".join(lines)
+
+
+SUMMARY_PROMPT = ("Стисни цю частину розмови людини з Skynet (помічником на ПК) у короткий зміст українською, "
+                  "до 200 слів. Збережи: що людина хоче, факти, імена, шляхи до файлів, числа, що вже зроблено "
+                  "(які інструменти спрацювали чи ні) і що ще не завершено. Без вступу.")
+
+
+async def compact_history(model_api: Any, model: str, system: str, history: list[dict[str, Any]],
+                          tools: list[dict[str, Any]], limit: int) -> list[dict[str, Any]] | None:
+    """Folds older turns into one summary message so the next request fits. Returns the new history, or None."""
+    plan = plan_compaction(system, history, tools, limit)
+    if plan is None:
+        return None
+    old, task, recent = plan
+    text = transcript(old, 500)
+    if len(text) > 30000:  # keep how it started and the latest part; the middle matters least
+        text = text[:8000] + "\n…\n" + text[-22000:]
+    summary = ""
+    try:
+        async for ev in model_api.stream(model, None, SUMMARY_PROMPT, [{"role": "user", "text": text}], []):
+            if ev["type"] == "done":
+                summary = ev["turn"].text.strip()
+    except ModelError:
+        summary = ""
+    if not summary:  # the model could not summarise: keep the newest lines of the old part as they are
+        summary = "(стислий запис) " + transcript(old, 300)[-2500:]
+    head = [{"role": "user", "text": "[Короткий зміст попередньої частини розмови]\n" + summary},
+            {"role": "assistant", "text": "Зрозумів, продовжую з цього місця.", "calls": [], "provider": "compact"}]
+    return head + task + recent
 
 
 class Router:

@@ -25,13 +25,20 @@ if (-not (Test-Path $KeyFile)) {
 # Measured on this laptop (Ryzen 7 4800H, RTX 3050 Ti 4 GB, 32 GB RAM): experts of the first 38 layers stay
 # in RAM, the rest of the model goes to VRAM (~3.9 GB). 16K context; q8 KV cache and 32K were slower here.
 # Thinking is off by default; a request can still send chat_template_kwargs {"enable_thinking": true}.
+# One slot: the whole 16K and the prompt cache belong to one conversation (4 slots shared it and lost the cache).
+# Sampling = Qwen4 card, non-thinking mode (presence_penalty 1.5 stops repeating loops).
+# Vision: the projector (mmproj) runs on the CPU, there is no VRAM left for it.
 $env:LLAMA_ARG_CHAT_TEMPLATE_KWARGS = '{"enable_thinking":false}'
+$Mmproj = "$AI\models\qwen4-35b\mmproj-F16.gguf"
 $sargs = @(
     '-m', $Model, '-a', 'qwen4-35b',
     '--host', '127.0.0.1', '--port', '8080',
     '--jinja', '-ngl', '99', '--n-cpu-moe', '38', '-c', '16384', '-t', '8', '--fit', 'off',
+    '-np', '1', '--cache-reuse', '256',
+    '--temp', '0.7', '--top-p', '0.8', '--top-k', '20', '--min-p', '0', '--presence-penalty', '1.5',
     '--api-key-file', $KeyFile, '--metrics', '--log-file', "$Logs\llama-server.log"
 )
+if (Test-Path $Mmproj) { $sargs += @('--mmproj', $Mmproj, '--no-mmproj-offload', '--image-max-tokens', '1024') }
 Start-Process $Server -ArgumentList $sargs -WindowStyle Hidden -RedirectStandardOutput "$Logs\server-out.log" -RedirectStandardError "$Logs\server-err.log" | Out-Null
 
 for ($i = 0; $i -lt 90; $i++) {

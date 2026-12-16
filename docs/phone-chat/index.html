@@ -119,6 +119,62 @@ async function ping() {
   } catch { setDot("bad", "ноут недоступний"); }
 }
 
+// ---- Context: the server holds 16K tokens. Older turns are folded into a short summary at ~70% ----
+const CTX = 16384, COMPACT_AT = 0.7 * CTX, KEEP_TURNS = 4;
+let summary = sessionStorage.getItem("qwen_summary") || "";
+let ctxStart = +(sessionStorage.getItem("qwen_ctx_start") || 0);   // chat[ctxStart:] is sent verbatim
+let lastPrompt = 0;                                                 // prompt tokens of the last answer (server usage)
+const est = (msgs) => Math.ceil(msgs.reduce((n, m) => n + (m.content || "").length + 8, 0) / 3.5);
+function systemMsg() {
+  return { role: "system", content: SYSTEM + (summary ? "\n\nКороткий зміст попередньої розмови:\n" + summary : "") };
+}
+function contextMsgs() { return [systemMsg(), ...chat.slice(ctxStart)]; }
+function saveState() {
+  sessionStorage.setItem("qwen_history", JSON.stringify(chat));
+  sessionStorage.setItem("qwen_summary", summary);
+  sessionStorage.setItem("qwen_ctx_start", String(ctxStart));
+}
+function note(text) { const d = bubble("ai", ""); d.className = "meta"; d.style.alignSelf = "center"; d.textContent = text; }
+
+async function api(body, signal) {
+  const r = await fetch(store.url + "/v1/chat/completions", {
+    method: "POST", signal,
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + store.token },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) {
+    const raw = await r.text();
+    let msg = r.status + " " + raw.slice(0, 200);
+    try { const j = JSON.parse(raw); msg = j.error?.message || j.error || msg; } catch {}
+    const err = new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+    err.overflow = /context|exceed|n_ctx|too long|too many tokens/i.test(err.message);
+    throw err;
+  }
+  return r;
+}
+
+// Folds everything before the last KEEP_TURNS messages into the running summary (the model writes it).
+async function compact(signal) {
+  const cut = chat.length - KEEP_TURNS;
+  if (cut <= ctxStart) return false;
+  const old = chat.slice(ctxStart, cut).map((m) => (m.role === "user" ? "Користувач: " : "Асистент: ") + m.content).join("\n\n");
+  const r = await api({
+    messages: [
+      { role: "system", content: "Ти стискаєш розмову. Пиши українською, коротко, але зберігай факти, імена, числа, домовленості, незавершені питання і що користувач хоче. Не більше 250 слів." },
+      { role: "user", content: (summary ? "Попередній зміст:\n" + summary + "\n\n" : "") + "Нова частина розмови:\n" + old.slice(-40000) + "\n\nНапиши оновлений короткий зміст усієї розмови." },
+    ],
+    stream: false, max_tokens: 600, chat_template_kwargs: { enable_thinking: false },
+  }, signal);
+  const j = await r.json();
+  const text = (j.choices?.[0]?.message?.content || "").trim();
+  if (!text) return false;
+  summary = text;
+  ctxStart = cut;
+  saveState();
+  note("контекст стиснуто: старі повідомлення згорнуто в короткий зміст");
+  return true;
+}
+
 async function send() {
   const text = $("input").value.trim();
   if (!text || busy) return;
@@ -126,26 +182,30 @@ async function send() {
   $("input").value = ""; autosize();
   chat.push({ role: "user", content: text });
   bubble("me", render(text));
-  const box = bubble("ai", "<span class='meta'>…</span>");
   busy = new AbortController();
   $("send").textContent = "■";
-  const t0 = performance.now();
-  let answer = "", thought = "", tokens = 0;
+  const ctl = busy;
+  let box = null, answer = "", thought = "";
+  // Watchdog: up to 3 min for the first byte (the model may be waking up), then 90 s of silence at most.
+  let timer = null, timedOut = false;
+  const arm = (ms) => { clearTimeout(timer); timer = setTimeout(() => { timedOut = true; ctl.abort(); }, ms); };
   try {
-    const r = await fetch(store.url + "/v1/chat/completions", {
-      method: "POST", signal: busy.signal,
-      headers: { "Content-Type": "application/json", Authorization: "Bearer " + store.token },
-      body: JSON.stringify({
-        messages: [{ role: "system", content: SYSTEM }, ...chat.slice(-20)],
-        stream: true, max_tokens: 2048,
-        chat_template_kwargs: { enable_thinking: $("think").checked },
-      }),
-    });
-    if (!r.ok) {
-      const raw = await r.text();
-      let msg = r.status + " " + raw.slice(0, 200);
-      try { const j = JSON.parse(raw); msg = j.error?.message || j.error || msg; } catch {}
-      throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+    arm(180000);
+    if (Math.max(lastPrompt, est(contextMsgs())) > COMPACT_AT) { setDot("ok", "стискаю контекст…"); await compact(ctl.signal); lastPrompt = 0; }
+    box = bubble("ai", "<span class='meta'>…</span>");
+    const t0 = performance.now();
+    let r;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        r = await api({
+          messages: contextMsgs(), stream: true, stream_options: { include_usage: true }, max_tokens: 2048,
+          chat_template_kwargs: { enable_thinking: $("think").checked },
+        }, ctl.signal);
+        break;
+      } catch (e) {
+        if (!e.overflow || attempt > 0) throw e;
+        await compact(ctl.signal);     // the server says it does not fit: fold history and try once more
+      }
     }
     setDot("ok", "ноут онлайн");
     const reader = r.body.getReader();
@@ -154,6 +214,7 @@ async function send() {
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
+      arm(90000);
       buf += dec.decode(value, { stream: true });
       const lines = buf.split("\n");
       buf = lines.pop();
@@ -162,30 +223,40 @@ async function send() {
         const data = line.slice(5).trim();
         if (data === "[DONE]") continue;
         let ev; try { ev = JSON.parse(data); } catch { continue; }
+        if (ev.usage?.prompt_tokens) lastPrompt = ev.usage.prompt_tokens + (ev.usage.completion_tokens || 0);
         const d = ev.choices?.[0]?.delta || {};
         if (d.reasoning_content) thought += d.reasoning_content;
-        if (d.content) { answer += d.content; tokens++; }
+        if (d.content) answer += d.content;
         box.innerHTML = (thought ? "<div class='think'>" + esc(thought) + "</div>" : "") + render(answer || "…");
         $("log").scrollTop = $("log").scrollHeight;
       }
     }
     const secs = (performance.now() - t0) / 1000;
-    box.innerHTML += `<div class="meta">${secs.toFixed(1)} с</div>`;
+    box.innerHTML += `<div class="meta">${secs.toFixed(1)} с${lastPrompt ? " · " + Math.round(lastPrompt / CTX * 100) + "% контексту" : ""}</div>`;
     chat.push({ role: "assistant", content: answer });
   } catch (e) {
-    if (e.name === "AbortError") { chat.push({ role: "assistant", content: answer + " [зупинено]" }); box.innerHTML += "<div class='meta'>зупинено</div>"; }
-    else { box.classList.add("err"); box.textContent = "Помилка: " + (e.message || e) + (e.message === "Failed to fetch" ? " — ноут вимкнений або тунель змінив адресу (⚙)" : ""); chat.pop(); setDot("bad", "помилка"); }
+    box = box || bubble("ai", "");
+    if (e.name === "AbortError" && !timedOut) {
+      chat.push({ role: "assistant", content: answer + " [зупинено]" });
+      box.innerHTML += "<div class='meta'>зупинено</div>";
+    } else {
+      const msg = timedOut ? "ноут не відповідає (час вийшов). Спробуй ще раз." : (e.message || String(e));
+      box.classList.add("err");
+      box.textContent = "Помилка: " + msg + (e.message === "Failed to fetch" ? " — ноут вимкнений або тунель змінив адресу (⚙)" : "");
+      if (answer) chat.push({ role: "assistant", content: answer }); else chat.pop();
+      setDot("bad", "помилка");
+    }
   } finally {
+    clearTimeout(timer);
     busy = null; $("send").textContent = "↑";
-    sessionStorage.setItem("qwen_history", JSON.stringify(chat));
+    saveState();
   }
 }
-
 function autosize() { const t = $("input"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 140) + "px"; }
 $("input").addEventListener("input", autosize);
 $("input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !matchMedia("(pointer:coarse)").matches) { e.preventDefault(); send(); } });
 $("send").addEventListener("click", () => busy ? busy.abort() : send());
-$("clear").addEventListener("click", () => { if (busy) busy.abort(); chat = []; sessionStorage.removeItem("qwen_history"); redraw(); });
+$("clear").addEventListener("click", () => { if (busy) busy.abort(); chat = []; summary = ""; ctxStart = 0; lastPrompt = 0; saveState(); redraw(); });
 $("gear").addEventListener("click", () => { $("url").value = store.url; $("token").value = store.token; $("setup").showModal(); });
 $("cancel").addEventListener("click", () => $("setup").close());
 $("setupForm").addEventListener("submit", () => { store.save($("url").value.trim(), $("token").value); ping(); });
