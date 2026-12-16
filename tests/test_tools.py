@@ -218,7 +218,8 @@ async def test_copy_move_rename(home):
         await run("move_path", source=str(home / "Downloads"), destination=str(d))
 
 
-async def test_delete_goes_to_trash_and_protects(home):
+async def test_delete_goes_to_trash_and_protects(home, monkeypatch):
+    monkeypatch.setattr(files, "_recycle_windows", lambda p: False)  # keep the test out of the real Recycle Bin
     d = home / "Documents"
     (d / "сміття.txt").write_text("x")
     out = await run("delete_path", path=str(d / "сміття.txt"))
@@ -605,3 +606,25 @@ def test_groups_send_new_tools_only_when_needed():
     every = set().union(*agent_mod.GROUPS.values())
     for t in real_tools():
         assert t.name in every or agent_mod.group_of(t.name) == "core", t.name
+
+
+async def test_search_drops_results_that_ignore_the_query(monkeypatch):
+    import httpx
+    from skynet.tools import web
+
+    bing_page = ('<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?!&amp;&amp;p=1&amp;u=a1aHR0cHM6Ly93d3cuZ29vZ2xlLmNvbS9jaHJvbWUv&amp;ntb=1">'
+                 'Google Chrome - The Fast Browser</a></h2><p>Download Chrome</p></li>')
+    wiki = {"query": {"search": [{"title": "Київ", "snippet": "Київ — <b>столиця</b> України"}]}}
+
+    def handler(req):
+        if "duckduckgo" in req.url.host:
+            return httpx.Response(202, text="bot check")
+        if "bing" in req.url.host:
+            return httpx.Response(200, text=bing_page)
+        return httpx.Response(200, json=wiki)
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    out = await web.web_search("столиця України", base.Context(cfg={"perplexity_key": "", "gemini_key": ""}))
+    assert "Вікіпедія" in out and "Київ" in out and "Chrome" not in out
+    assert web.bing_url("https://www.bing.com/ck/a?!&amp;amp;u=a1aHR0cHM6Ly93d3cuZ29vZ2xlLmNvbS9jaHJvbWUv") == "https://www.google.com/chrome/"

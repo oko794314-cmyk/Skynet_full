@@ -88,7 +88,8 @@ def build(ctx: base.Context) -> tuple[list[Check], Any]:
             raise AssertionError("неправильний рівень: " + ", ".join(bad))
         return f"{len(checks)} правил доступу правильні"
 
-    ctx.extra["open_files"] = False
+    ctx.extra["open_files"] = False  # never launch Office during the check
+    ctx.cfg["documents_dir"] = r      # new pptx/xlsx/docx go into the scratch folder, removed at the end
     checks: list[Check] = [
         ("calculate", lambda: call("calculate", ctx, expression="15% від 2400 + 2^10"), has("1 384"), False),
         ("system_info", lambda: call("system_info", ctx), has("пам'ять", "диски"), False),
@@ -111,8 +112,8 @@ def build(ctx: base.Context) -> tuple[list[Check], Any]:
         ("make_spreadsheet", lambda: call("make_spreadsheet", ctx, title="_doctor таблиця", headers=["Що", "Сума"], rows=[["Їжа", "3000"], ["Проїзд", "800"]], totals=True), has("таблиця"), False),
         ("make_document", lambda: call("make_document", ctx, title="_doctor документ", text="# Заголовок\n- пункт"), has("документ"), False),
         ("make_presentation", lambda: call("make_presentation", ctx, title="_doctor презентація", slides=[{"title": "Слайд", "bullets": ["раз", "два"]}]), has("презентація"), False),
-        ("read_file pptx", lambda: call("read_file", ctx, path=str(config.documents_dir() / "_doctor презентація.pptx")), has("слайд"), False),
-        ("edit_spreadsheet", lambda: call("edit_spreadsheet", ctx, path=str(config.documents_dir() / "_doctor таблиця.xlsx"), add_rows=[["Кіно", "400"]], cells={"D1": "Примітка"}), has("+1 рядків"), False),
+        ("read_file pptx", lambda: call("read_file", ctx, path=f"{r}/_doctor презентація.pptx"), has("слайд"), False),
+        ("edit_spreadsheet", lambda: call("edit_spreadsheet", ctx, path=f"{r}/_doctor таблиця.xlsx", add_rows=[["Кіно", "400"]], cells={"D1": "Примітка"}), has("+1 рядків"), False),
         ("delete_path (у Кошик)", lambda: call("delete_path", ctx, path=f"{r}/розпаковано"), has("видалено"), False),
         ("захист: не видаляє Документи", lambda: expect_error("delete_path", ctx, path="Документи"), has("відмовив"), False),
         ("захист: не вбиває системне", lambda: expect_error("kill_process", ctx, name="csrss.exe" if IS_WIN else "systemd"), has("відмовив"), False),
@@ -159,11 +160,6 @@ async def run_all() -> tuple[int, int, list[str]]:
         ok += passed
         lines.append(f"{'✅' if passed else '❌'} {name} ({ms} мс): {res}")
     shutil.rmtree(root, ignore_errors=True)
-    for f in ("_doctor таблиця.xlsx", "_doctor документ.docx", "_doctor презентація.pptx"):
-        try:
-            (config.documents_dir() / f).unlink()
-        except OSError:
-            pass
     return ok, total, lines
 
 

@@ -48,13 +48,15 @@ async def web_search(query: str, ctx: Context) -> str:
             return await llm.grounded_search(ctx.cfg, query)
         except ToolError:
             pass  # free Google-search quota runs out fast: fall back to DuckDuckGo
-    try:
-        snippets = await duckduckgo(query)
-    except (ToolError, httpx.HTTPError):
+    snippets = ""
+    for engine in (duckduckgo, bing, wikipedia):
         try:
-            snippets = await bing(query)
-        except httpx.HTTPError:
-            raise ToolError("пошук зараз недоступний: немає зв'язку з пошуковиками") from None
+            snippets = await engine(query)
+            break
+        except (ToolError, httpx.HTTPError, ValueError):
+            continue
+    if not snippets:
+        raise ToolError("пошук зараз недоступний: пошуковики не відповіли або не дали відповідних результатів")
     return snippets + await read_top(snippets, query)
 
 
@@ -74,16 +76,57 @@ async def read_top(snippets: str, query: str, limit: int = 1500) -> str:
     return ""
 
 
+def relevant(query: str, results: list[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
+    """Keep results that share a word stem with the query: a scraped page sometimes ignores the query
+    and returns generic links (seen on Svat's PC: Bing answered «столиця України» with Chrome pages)."""
+    stems = {w[:5] for w in re.findall(r"\w{3,}", query.lower())}
+    if not stems:
+        return results
+    return [r for r in results if any(st in (r[1] + " " + r[2] + " " + r[0]).lower() for st in stems)]
+
+
+def bing_url(u: str) -> str:
+    """Bing wraps links in bing.com/ck/a?…&u=a1<base64>: unwrap to the real address."""
+    import base64
+    from urllib.parse import parse_qs, urlparse
+
+    u = html.unescape(html.unescape(u))
+    if "bing.com/ck/a" in u:
+        q = parse_qs(urlparse(u).query).get("u", [""])[0]
+        if q.startswith("a1"):
+            try:
+                b = q[2:]
+                return base64.urlsafe_b64decode(b + "=" * (-len(b) % 4)).decode("utf-8")
+            except Exception:  # noqa: BLE001
+                pass
+    return u
+
+
 async def bing(query: str) -> str:
     from urllib.parse import quote_plus
 
     async with httpx.AsyncClient(timeout=15, follow_redirects=True, headers={"User-Agent": UA, "Accept-Language": "uk,en;q=0.8"}) as c:
-        r = await c.get(f"https://www.bing.com/search?q={quote_plus(query)}&setlang=uk")
+        r = await c.get(f"https://www.bing.com/search?q={quote_plus(query)}&setlang=uk&cc=UA&form=QBLH")
     blocks = re.findall(r'(?s)<li class="b_algo".*?<h2[^>]*><a[^>]+href="([^"]+)"[^>]*>(.*?)</a>.*?<p[^>]*>(.*?)</p>', r.text)
-    if not blocks:
-        raise ToolError("пошук зараз недоступний (Google, DuckDuckGo і Bing не відповіли)")
-    return "Результати пошуку (Bing):\n" + "\n".join(
-        f"• {html_to_text(t)}: {html_to_text(sn)} ({u})" for u, t, sn in blocks[:6])
+    found = relevant(query, [(bing_url(u), html_to_text(t), html_to_text(sn)) for u, t, sn in blocks])
+    if not found:
+        raise ToolError("Bing не дав відповідних результатів")
+    return "Результати пошуку (Bing):\n" + "\n".join(f"• {t}: {sn} ({u})" for u, t, sn in found[:6])
+
+
+async def wikipedia(query: str) -> str:
+    """Last free fallback for facts: Ukrainian Wikipedia's own search API."""
+    async with httpx.AsyncClient(timeout=15, headers={"User-Agent": "SkynetAssistant/0.1"}) as c:
+        r = await c.get("https://uk.wikipedia.org/w/api.php", params={
+            "action": "query", "list": "search", "srsearch": query, "format": "json", "srlimit": 5, "utf8": 1})
+    hits = (r.json().get("query") or {}).get("search") or [] if r.status_code == 200 else []
+    if not hits:
+        raise ToolError("пошук нічого не дав")
+    from urllib.parse import quote
+
+    return "Результати пошуку (Вікіпедія):\n" + "\n".join(
+        f"• {h['title']}: {html_to_text(h.get('snippet', ''))} (https://uk.wikipedia.org/wiki/{quote(h['title'].replace(' ', '_'))})"
+        for h in hits)
 
 
 async def duckduckgo(query: str) -> str:
@@ -100,6 +143,7 @@ async def duckduckgo(query: str) -> str:
 
         url = unquote(m.group(1)) if m else href
         out.append(f"• {html_to_text(title)}: {html_to_text(snip)} ({url})")
+    out = [o for o in out if relevant(query, [(o, "", "")])]
     if not out:
         raise ToolError("пошук нічого не дав")
     return "Результати пошуку (DuckDuckGo):\n" + "\n".join(out)
