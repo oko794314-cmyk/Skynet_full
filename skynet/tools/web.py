@@ -6,7 +6,9 @@ import re
 
 import httpx
 
-from .base import Context, FREE, ToolError, tool
+from .base import Context, FREE, ToolError, tool, section
+
+section(__name__, "web")
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131 Safari/537.36"
 
@@ -49,7 +51,10 @@ async def web_search(query: str, ctx: Context) -> str:
     try:
         snippets = await duckduckgo(query)
     except (ToolError, httpx.HTTPError):
-        snippets = await bing(query)
+        try:
+            snippets = await bing(query)
+        except httpx.HTTPError:
+            raise ToolError("пошук зараз недоступний: немає зв'язку з пошуковиками") from None
     return snippets + await read_top(snippets, query)
 
 
@@ -109,14 +114,47 @@ def html_to_text(raw: str) -> str:
     return re.sub(r"\n\s*\n+", "\n", raw).strip()
 
 
-@tool("fetch_page", "Прочитати текст вебсторінки за посиланням (без браузера, швидко).",
-      {"url": {"type": "string"}}, ["url"], timeout=20)
+MAX_PAGE_BYTES = 8_000_000
+
+
+@tool("fetch_page", "Прочитати текст вебсторінки за посиланням (без браузера, швидко). Вміє й PDF.",
+      {"url": {"type": "string"}}, ["url"], timeout=25)
 async def fetch_page(url: str) -> str:
+    url = url.strip()
     if not url.startswith(("http://", "https://")):
         url = "https://" + url
     async with httpx.AsyncClient(timeout=15, follow_redirects=True, headers={"User-Agent": UA}) as c:
-        r = await c.get(url)
-    if r.status_code >= 400:
-        raise ToolError(f"сторінка відповіла {r.status_code}")
-    text = html_to_text(r.text)
+        try:
+            async with c.stream("GET", url) as r:
+                if r.status_code >= 400:
+                    raise ToolError(f"сторінка відповіла {r.status_code}")
+                ctype = r.headers.get("content-type", "").lower()
+                body = b""
+                async for chunk in r.aiter_bytes():
+                    body += chunk
+                    if len(body) > MAX_PAGE_BYTES:
+                        break
+                enc = r.encoding or "utf-8"
+        except httpx.ConnectError:
+            raise ToolError(f"не можу підключитись до {url}") from None
+        except httpx.TimeoutException:
+            raise ToolError("сайт не відповів вчасно") from None
+        except httpx.HTTPError as e:
+            raise ToolError(f"не вдалось відкрити сторінку: {type(e).__name__}") from None
+    if "pdf" in ctype or body[:5] == b"%PDF-":
+        import io
+
+        try:
+            from pypdf import PdfReader
+        except ImportError:
+            raise ToolError("для PDF потрібен пакет pypdf (запусти update.bat)") from None
+        text = "\n".join((pg.extract_text() or "") for pg in PdfReader(io.BytesIO(body)).pages[:30])
+    elif ctype and not any(x in ctype for x in ("html", "text", "json", "xml")):
+        raise ToolError(f"це не сторінка, а файл ({ctype.split(';')[0]}); щоб зберегти, download_file")
+    else:
+        raw = body.decode(enc, errors="replace")
+        text = html_to_text(raw) if ("html" in ctype or "<html" in raw[:2000].lower()) else raw
+    text = text.strip()
+    if not text:
+        return "сторінка порожня (можливо, її малює JavaScript: спробуй browser_open)"
     return text[:6000] + ("\n…(обрізано)" if len(text) > 6000 else "")

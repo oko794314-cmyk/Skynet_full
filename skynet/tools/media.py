@@ -6,7 +6,9 @@ import re
 from urllib.parse import quote_plus, urlparse
 
 from . import browser
-from .base import Context, ToolError, tool
+from .base import Context, ToolError, tool, section
+
+section(__name__, "media")
 
 LINKS_JS = r"""
 (host) => {

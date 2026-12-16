@@ -9,7 +9,9 @@ from datetime import datetime
 from pathlib import Path
 
 from .. import config
-from .base import Context, SESSION, ToolError, tool
+from .base import Context, SESSION, ToolError, section, tool
+
+section(__name__, "office")
 
 
 def _safe(name: str) -> str:
@@ -209,3 +211,66 @@ def make_document(title: str, text: str, ctx: Context) -> str:
     p = build_document(title, text, _out(title, "docx", ctx.cfg))
     _open(p, ctx.extra.get("open_files", True))
     return f"документ збережено: {p}. Відкриття запущено; чи відкрилась, не перевірено."
+
+
+def backup(p: Path) -> Path:
+    """A copy in Skynet's folder before changing the person's own file."""
+    import shutil
+
+    d = config.home() / "backups"
+    d.mkdir(parents=True, exist_ok=True)
+    b = d / f"{datetime.now():%Y%m%d-%H%M%S}-{p.name}"
+    shutil.copy2(p, b)
+    olds = sorted(d.iterdir())  # keep the last 50
+    for old in olds[:-50]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    return b
+
+
+@tool("edit_spreadsheet", "Змінити наявну таблицю Excel: add_rows дописує рядки в кінець, cells ставить значення клітинок "
+      "({\"B3\": \"500\"}). Перед зміною робить резервну копію.",
+      {"path": {"type": "string"}, "sheet": {"type": "string", "description": "аркуш (необов'язково)"},
+       "add_rows": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
+       "cells": {"type": "object", "description": "адреса → значення, напр. {\"B3\": \"500\", \"C10\": \"=SUM(C2:C9)\"}"}},
+      ["path"], level=SESSION, timeout=30)
+def edit_spreadsheet(path: str, sheet: str = "", add_rows: list | None = None, cells: dict | None = None) -> str:
+    import openpyxl
+    from openpyxl.utils.cell import coordinate_from_string
+
+    from .files import _expand
+
+    p = _expand(path)
+    if not p.is_file():
+        raise ToolError(f"немає такого файлу: {p}")
+    if p.suffix.lower() not in (".xlsx", ".xlsm"):
+        raise ToolError("вмію змінювати лише .xlsx")
+    if not add_rows and not cells:
+        raise ToolError("нічого змінювати: дай add_rows або cells")
+    for addr in (cells or {}):
+        try:
+            coordinate_from_string(str(addr).upper())
+        except Exception:  # noqa: BLE001  openpyxl raises its own error type
+            raise ToolError(f"неправильна адреса клітинки: {addr}") from None
+    wb = openpyxl.load_workbook(str(p), keep_vba=p.suffix.lower() == ".xlsm")
+    if sheet:
+        match = [ws for ws in wb.worksheets if ws.title.lower() == sheet.lower()]
+        if not match:
+            raise ToolError(f"немає аркуша «{sheet}». Є: {', '.join(wb.sheetnames)}")
+        ws = match[0]
+    else:
+        ws = wb.active
+    b = backup(p)
+    n = 0
+    for r in fix_rows([None] * max(1, ws.max_column), add_rows or []):
+        ws.append([_num(v) for v in r])
+        n += 1
+    for addr, v in (cells or {}).items():
+        ws[str(addr).upper()] = _num(v) if not str(v).startswith("=") else str(v)
+    try:
+        wb.save(str(p))
+    except PermissionError:
+        raise ToolError("файл відкритий в Excel: закрий його і спробуй ще раз") from None
+    return f"змінено {p.name}: +{n} рядків, {len(cells or {})} клітинок (копія до змін: {b.name})"

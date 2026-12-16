@@ -11,11 +11,11 @@ import uuid
 from datetime import datetime
 from typing import Any, Awaitable, Callable
 
-from . import config, llm, memory, protocols
+from . import catalog, config, llm, memory, protocols  # noqa: F401  catalog registers «capabilities»
 from .tools import base
 
 # Importing the modules registers their tools.
-from .tools import browser, files, media, office, pc, screen, system, web, windows  # noqa: F401
+from .tools import browser, files, media, office, pc, reminders, screen, sysinfo, system, terminal, web, windows  # noqa: F401
 
 Emit = Callable[[dict[str, Any]], Awaitable[None]]
 
@@ -37,6 +37,7 @@ SYSTEM = """Ти Скайнет, особистий помічник на Window
 - Звук: audio_devices показує пристрої й вибраний вихід. Яскравість: set_brightness. Налаштування Windows: open_settings. Блокування: lock_pc.
 - Програми й вікна: open_app (кілька програм: кілька викликів одразу), window (згорнути все, закрити, перейти), type_text (друк у програму; він сам чекає вікно), press_keys.
 - Невідомий сайт: browser_open, далі browser_click / browser_type за номерами елементів.
+- Рахуй через calculate. Нагадати: set_reminder. Копія/Кошик/zip/диск, процеси, термінал: more_tools, якщо інструмента немає.
 - Якщо треба вибір людини (сеанси, варіанти), покажи короткий нумерований список і чекай відповіді.
 - Ніколи не плати, не відправляй повідомлень і нічого не видаляй сам: доведи до кроку оплати/відправки і скажи людині.
 - Після дії відповідай одним-двома реченнями: що зроблено. Результат бери з екрана (що реально показано), а не рахуй сам. Якщо інструмент дав помилку, спробуй інакше або чесно скажи.
@@ -76,18 +77,39 @@ def short(v: Any, n: int = 300) -> str:
 # every tool description is paid for on every call, so a smaller list is cheaper and faster.
 GROUPS: dict[str, set[str]] = {
     "browser": {"browser_open", "browser_read", "browser_click", "browser_type", "browser_key", "video_fullscreen", "exit_fullscreen"},
-    "office": {"make_presentation", "make_spreadsheet", "make_document", "read_file", "write_file"},
+    "office": {"make_presentation", "make_spreadsheet", "make_document", "edit_spreadsheet", "read_file", "write_file"},
+    "files": {"file_info", "make_folder", "copy_path", "move_path", "delete_path", "zip_files", "unzip_file",
+              "disk_space", "largest_files", "download_file", "read_file", "write_file"},
     "mouse": {"click", "drag", "scroll", "type_here"},
+    "system": {"system_info", "processes", "kill_process", "power", "network_info", "run_command", "clipboard", "lock_pc"},
+    "reminders": {"set_reminder", "list_reminders", "cancel_reminder", "notify", "note"},
     "protocols": {"save_protocol", "list_protocols"},
-    "misc": {"lock_pc", "save_screenshot", "forget", "list_windows"},
+    "misc": {"save_screenshot", "forget", "list_windows", "capabilities"},
+}
+GROUP_HELP = {
+    "browser": "кнопки сайтів",
+    "office": "pptx/xlsx/docx",
+    "files": "копія, Кошик, zip, диск",
+    "mouse": "клік, прокрутка, друк",
+    "system": "ПК, процеси, мережа, термінал",
+    "reminders": "нагадування, нотатки",
+    "protocols": "протоколи",
+    "misc": "скрін, вікна, що вмію",
 }
 KEYWORDS: dict[str, tuple[str, ...]] = {
     "browser": ("сайт", "сторінк", "http", "www", ".com", ".ua", "браузер", "замов", "купи", "квит", "форм", "зареєстр",
                 "увійди", "логін", "кошик", "сеанс", "кіно"),
     "office": ("презентац", "слайд", "таблиц", "excel", "ексел", "документ", "word", "ворд", "звіт", "файл", "прочитай", "запиши"),
+    "files": ("файл", "тек", "папк", "копі", "скопіюй", "перемісти", "перенеси", "перейменуй", "видали", "кошик", "архів",
+              "zip", "розпакуй", "заархів", "місц", "диск", "великі", "найбільш", "скачай", "завантаж файл", "звільни"),
     "mouse": ("мишк", "клікн", "клацн", "натисн", "прокрут", "перетяг", "гортай", "введи", "впиши"),
+    "system": ("процес", "диспетчер", "оперативн", "процесор", "cpu", "ram", "відеокарт", "gpu", "батаре", "заряд",
+               "вимкни комп", "вимкни пк", "перезавантаж", "сон", "сплячий", "інтернет", "wifi", "wi-fi", "вайфай", " ip",
+               "пінг", "команд", "термінал", "powershell", "cmd", "буфер", "скопійован", "характеристик", "систем",
+               "зависл", "гальмує", "лагає", "навантаж", "температур", "заблокуй"),
+    "reminders": ("нагада", "будильник", "таймер", "сповіщ", "нотатк", "запиши думку", "занотуй", "reminder"),
     "protocols": ("протокол", "сценарі", "режим"),
-    "misc": ("заблокуй", "скрін", "забудь", "вікна"),
+    "misc": ("скрін", "забудь", "вікна", "вмієш", "можеш", "можливост"),
 }
 TRIGGERS = {"screenshot": "mouse", "ui_elements": "mouse", "play_film": "browser", "play_youtube": "browser"}
 
@@ -113,13 +135,15 @@ def pick_groups(text: str, history: list[dict[str, Any]]) -> set[str]:
 
 
 def tool_schemas(groups: set[str]) -> list[dict[str, Any]]:
-    return [t.schema() for t in base.REGISTRY.values() if group_of(t.name) == "core" or group_of(t.name) in groups]
+    wanted = set().union(*(GROUPS[g] for g in groups if g in GROUPS)) if groups else set()
+    return [t.schema() for t in base.REGISTRY.values()
+            if t.category != "internal" and (group_of(t.name) == "core" or t.name in wanted)
+            or t.name == "more_tools"]
 
 
-@base.tool("more_tools", "Додати групу інструментів, якщо потрібних немає: browser (свій браузер, кнопки сайтів), "
-           "office (pptx/xlsx/docx, читати/писати файли), mouse (клік/прокрутка/перетягування/друк під курсором), "
-           "protocols (створити протокол), misc (блокування, скрін у файл, вікна).",
-           {"group": {"type": "string", "enum": list(GROUPS)}}, ["group"], timeout=2)
+@base.tool("more_tools", "Додати групу інструментів: "
+           + "; ".join(f"{g} ({h})" for g, h in GROUP_HELP.items()) + ".",
+           {"group": {"type": "string", "enum": list(GROUPS)}}, ["group"], timeout=2, category="internal")
 def more_tools(group: str) -> str:
     return "додано: " + ", ".join(sorted(GROUPS[group]))
 
@@ -144,23 +168,24 @@ class Agent:
 
     # ---- permissions ---------------------------------------------------------
 
-    async def permit(self, t: base.Tool, args: dict[str, Any], emit: Emit) -> bool:
-        if t.level == base.FREE:
+    async def permit(self, t: base.Tool, args: dict[str, Any], emit: Emit, level: str | None = None) -> bool:
+        level = level or base.level_for(t, args)
+        if level == base.FREE:
             return True
-        if t.level == base.SESSION and self.session_allowed:
+        if level == base.SESSION and self.session_allowed:
             return True
         aid = uuid.uuid4().hex[:8]
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         self.pending[aid] = fut
-        await emit({"type": "approve", "id": aid, "tool": t.name, "args": args, "level": t.level,
-                    "session_ok": t.level == base.SESSION})
+        await emit({"type": "approve", "id": aid, "tool": t.name, "args": args, "level": level,
+                    "session_ok": level == base.SESSION})
         try:
             answer = await asyncio.wait_for(fut, 180)
         except asyncio.TimeoutError:
             answer = "no"
         finally:
             self.pending.pop(aid, None)
-        if answer == "session" and t.level == base.SESSION:
+        if answer == "session" and level == base.SESSION:
             self.session_allowed = True
         return answer in ("once", "session")
 
@@ -180,13 +205,23 @@ class Agent:
         sid = uuid.uuid4().hex[:8]
         await emit({"type": "step", "id": sid, "tool": name, "args": args})
         t0 = time.perf_counter()
+        clean: dict[str, Any] | None = None
+        level = base.FREE
         if t is None:
             out, ok = f"немає інструмента {name}", False
-        elif not (trusted and t.level != base.ALWAYS) and not await self.permit(t, args, emit):
+        else:
+            try:  # check arguments before asking: the card must show what will really run
+                clean = base.check_args(t, args)
+                level = base.level_for(t, clean)
+            except base.ToolError as e:
+                out, ok = f"помилка: {e}", False
+        if t is None or clean is None:
+            pass
+        elif not (trusted and level != base.ALWAYS) and not await self.permit(t, clean, emit, level):
             out, ok = "людина не дозволила", False
         else:
             try:
-                out, ok = await base.run(t, args, ctx), True
+                out, ok = await base.run(t, clean, ctx), True
             except base.ToolError as e:
                 out, ok = f"помилка: {e}", False
             except asyncio.CancelledError:
@@ -278,7 +313,8 @@ class Agent:
             await emit({"type": "route", "how": "швидка команда"})
             outs = []
             for name, args in q:
-                outs.append(str(await self.call_tool(name, args, ctx, emit, trusted=True))[:200])
+                res = str(await self.call_tool(name, args, ctx, emit, trusted=True))
+                outs.append(res if name == "capabilities" else res[:200])
             out = "; ".join(outs)
             await emit({"type": "text", "text": out[:1].upper() + out[1:]})
             return

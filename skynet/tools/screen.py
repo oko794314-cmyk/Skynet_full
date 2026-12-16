@@ -12,7 +12,9 @@ import sys
 import time
 from typing import Any
 
-from .base import FREE, SESSION, ToolError, tool
+from .base import FREE, SESSION, ToolError, tool, section
+
+section(__name__, "screen")
 
 IS_WIN = sys.platform == "win32"
 MAX_W = 1366  # wide enough to read text, small enough to be cheap

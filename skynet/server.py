@@ -9,9 +9,9 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 
-from . import config, llm, protocols
+from . import catalog, config, llm, protocols
 from .agent import Agent
-from .tools import base
+from .tools import base, reminders, sysinfo
 
 LAB = Path(__file__).parent / "lab"
 ALLOWED_ORIGINS = ("http://127.0.0.1", "http://localhost")
@@ -25,6 +25,18 @@ async def warm_up() -> None:
     from .tools import pc
 
     asyncio.get_running_loop().run_in_executor(None, pc.app_index)
+    global reminder_task
+    reminder_task = asyncio.create_task(reminders.loop(fire_reminder))
+
+
+async def fire_reminder(r: dict[str, Any]) -> None:
+    """A reminder came due: the corner notification, a sound, and a card in the Lab."""
+    title = "⏰ Нагадування" + (" (пропущене, поки Скайнет був закритий)" if r.get("missed") else "")
+    await broadcast({"type": "reminder", "title": title, "text": r["text"], "id": r.get("id")})
+    await asyncio.to_thread(sysinfo.toast, title, r["text"])
+
+
+reminder_task: asyncio.Task | None = None
 agent = Agent()
 sockets: set[WebSocket] = set()
 task: asyncio.Task | None = None
@@ -76,7 +88,13 @@ async def models():
 
 @app.get("/tools")
 async def tools():
-    return [{"name": t.name, "description": t.description, "level": t.level} for t in base.REGISTRY.values()]
+    return [{"name": t.name, "description": t.description, "level": t.level, "category": t.category}
+            for t in base.REGISTRY.values()]
+
+
+@app.get("/catalog")
+async def get_catalog():
+    return catalog.as_json()
 
 
 @app.get("/protocols")

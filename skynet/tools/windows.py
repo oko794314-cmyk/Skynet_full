@@ -8,7 +8,9 @@ import re
 import sys
 import time
 
-from .base import FREE, SESSION, ToolError, tool
+from .base import FREE, SESSION, ToolError, tool, section
+
+section(__name__, "apps")
 from .pc import _TRANSLIT, spoken_to_app
 
 IS_WIN = sys.platform == "win32"
