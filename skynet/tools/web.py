@@ -161,7 +161,7 @@ def html_to_text(raw: str) -> str:
 MAX_PAGE_BYTES = 8_000_000
 
 
-@tool("fetch_page", "Прочитати текст вебсторінки за посиланням (без браузера, швидко). Вміє й PDF.",
+@tool("fetch_page", "Прочитати текст сторінки самому, без браузера (людина її не побачить). Вміє й PDF. «Відкрий сайт» = browser_open.",
       {"url": {"type": "string"}}, ["url"], timeout=25)
 async def fetch_page(url: str) -> str:
     url = url.strip()

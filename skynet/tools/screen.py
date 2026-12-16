@@ -94,9 +94,15 @@ def mask_secrets(img, left: int, top: int) -> list[str]:
         ImageDraw.Draw(img).rectangle([0, 0, img.width, img.height], fill=(0, 0, 0))
         return ["(не вдалось перевірити вікна: скрін закрито)"]
     d = ImageDraw.Draw(img)
+    try:
+        from PIL import ImageFont
+
+        font = ImageFont.truetype("arial.ttf", 16)  # the default PIL font has no Cyrillic
+    except Exception:
+        font = None
     for title, (l, t, r, b) in rects:
         d.rectangle([l - left - 2, t - top - 2, r - left + 2, b - top + 2], fill=(0, 0, 0))
-        d.text((max(0, l - left + 10), max(0, t - top + 10)), "приховано Скайнетом", fill=(200, 200, 200))
+        d.text((max(0, l - left + 10), max(0, t - top + 10)), "приховано Скайнетом", fill=(200, 200, 200), font=font)
     return [t for t, _ in rects]
 
 
@@ -570,7 +576,7 @@ def focused_is_password() -> bool:
         return False
 
 
-@tool("type_here", "Надрукувати текст туди, де зараз курсор (після кліку в поле). enter=true натискає Enter. keys=true друкує по літері (якщо поле не приймає вставку).",
+@tool("type_here", "Надрукувати текст туди, де зараз курсор (після кліку в поле). enter=true натискає Enter. keys=true: по словах (довгий текст, Стоп спрацює посередині).",
       {"text": {"type": "string"}, "enter": {"type": "boolean"}, "keys": {"type": "boolean"}}, ["text"],
       level=SESSION, timeout=30, danger=_danger_type)
 def type_here(text: str, enter: bool = False, keys: bool = False) -> str:
@@ -581,13 +587,21 @@ def type_here(text: str, enter: bool = False, keys: bool = False) -> str:
 
     text = text.replace("\r\n", "\n")
     if keys:
-        for ch in text:
-            check_stop()
-            if ch == "\n":
-                w._combo(w.VKEYS["enter"])
-            else:
-                w._send([w._uni(ord(ch)), w._uni(ord(ch), True)])
-            time.sleep(0.012)
+        # Piece by piece through the clipboard: Stop works between pieces, and Ukrainian letters stay intact
+        # (letter-by-letter key events doubled and mixed Cyrillic letters in Win11 Notepad).
+        old = w._clip_get()
+        try:
+            for piece in re.findall(r"\S+\s*|\s+", text):
+                check_stop()
+                check_lock()
+                if not w._clip_set(piece.replace("\n", "\r\n")):
+                    raise ToolError("буфер обміну зайнятий")
+                w._combo(w.VKEYS["ctrl"], ord("V"))
+                time.sleep(0.06)
+        finally:
+            time.sleep(0.1)
+            if old is not None:
+                w._clip_set(old)
     else:
         old = w._clip_get()
         if not w._clip_set(text.replace("\n", "\r\n")):
