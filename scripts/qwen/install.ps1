@@ -2,7 +2,7 @@
 $src = $PSScriptRoot
 $AI = 'C:\AI'
 New-Item -ItemType Directory -Force $AI | Out-Null
-Get-ChildItem $src -File | Where-Object { $_.Name -notin 'install.ps1', 'README.md' } | Copy-Item -Destination $AI -Force
+Get-ChildItem $src -File | Where-Object { $_.Name -notin 'install.ps1', 'install-voice.ps1', 'README.md' } | Copy-Item -Destination $AI -Force
 $desk = [Environment]::GetFolderPath('Desktop')
 $sh = New-Object -ComObject WScript.Shell
 foreach ($p in @(@('Qwen ON', 'qwen-start.bat'), @('Qwen OFF', 'qwen-stop.bat'))) {
