@@ -1,0 +1,635 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#16120f">
+<meta name="referrer" content="no-referrer">
+<title>Qwen з ноута</title>
+<style>
+  :root { --bg:#16120f; --panel:#201913; --panel2:#2a2119; --line:#3a2e25; --text:#f3e9df; --dim:#a89584; --acc:#ff8a3d; --acc2:#ffb56b; --me:#3a2616; --ok:#5bd17a; --bad:#e5534b; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  [hidden] { display:none !important; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { display:flex; flex-direction:column; height:100dvh; }
+  header { display:flex; align-items:center; gap:8px; padding:calc(8px + env(safe-area-inset-top)) 10px 8px 14px; border-bottom:1px solid var(--line); background:var(--panel); }
+  .title { flex:1; min-width:0; }
+  .title h1 { font-size:16px; margin:0; font-weight:650; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .title small { display:flex; align-items:center; gap:6px; color:var(--dim); font-size:12px; }
+  .dot { width:8px; height:8px; border-radius:50%; background:#666; flex:none; }
+  .dot.ok { background:var(--ok); } .dot.sleep { background:var(--acc2); } .dot.bad { background:var(--bad); }
+  button { font:inherit; color:var(--text); background:transparent; border:1px solid transparent; border-radius:12px; padding:8px 10px; cursor:pointer; }
+  button:disabled { opacity:.45; }
+  .icon { width:40px; height:40px; padding:0; display:grid; place-items:center; border-radius:50%; }
+  .icon svg { width:22px; height:22px; stroke:currentColor; fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+  .icon.on { color:var(--acc); background:#3a2616; }
+  button.acc { background:var(--acc); border-color:var(--acc); color:#1b120b; font-weight:650; }
+
+  #log { flex:1; overflow-y:auto; padding:14px 12px 20px; display:flex; flex-direction:column; gap:14px; scroll-behavior:smooth; }
+  .msg { max-width:90%; word-wrap:break-word; overflow-wrap:anywhere; }
+  .me { align-self:flex-end; background:var(--me); border:1px solid #5a3a20; border-radius:18px 18px 6px 18px; padding:9px 13px; white-space:pre-wrap; }
+  .me .pics { display:flex; gap:6px; flex-wrap:wrap; margin:-3px -7px 6px; justify-content:flex-end; }
+  .me .pics img { max-width:160px; max-height:160px; border-radius:12px; display:block; object-fit:cover; }
+  .ai { align-self:stretch; max-width:100%; padding:2px 4px; }
+  .ai .body p { margin:0 0 .6em; } .ai .body p:last-child { margin-bottom:0; }
+  .ai .body h3 { font-size:16px; margin:.6em 0 .3em; }
+  .ai .body ul, .ai .body ol { margin:.2em 0 .6em; padding-left:1.4em; }
+  .ai.err .body { color:#ffb3ad; }
+  pre { position:relative; background:#110d0a; border:1px solid var(--line); border-radius:12px; padding:10px 12px; overflow-x:auto; white-space:pre; font-size:13px; margin:.4em 0 .7em; }
+  code { font-family:ui-monospace, Consolas, monospace; font-size:.92em; background:#2a2119; padding:1px 5px; border-radius:6px; }
+  pre code { background:none; padding:0; }
+  .copycode { position:absolute; top:6px; right:6px; font-size:12px; padding:3px 8px; border:1px solid var(--line); background:var(--panel); color:var(--dim); }
+
+  /* Status line like Claude: "Думаю…", "Дивлюсь фото…", "Пишу…" */
+  .status { display:flex; align-items:center; gap:8px; color:var(--dim); font-size:14px; margin:2px 0 6px; }
+  .status .spark { width:16px; height:16px; flex:none; color:var(--acc); animation:spin 2.4s linear infinite; }
+  .status .word { background:linear-gradient(90deg, var(--dim) 0%, var(--acc2) 45%, var(--dim) 90%); background-size:200% 100%; -webkit-background-clip:text; background-clip:text; color:transparent; animation:shine 1.8s linear infinite; }
+  .status .secs { font-size:12px; opacity:.7; font-variant-numeric:tabular-nums; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  @keyframes shine { from { background-position:200% 0; } to { background-position:-0% 0; } }
+  details.think { margin:0 0 8px; border-left:2px solid var(--line); padding-left:10px; color:var(--dim); font-size:13.5px; }
+  details.think summary { cursor:pointer; list-style:none; font-size:13px; }
+  details.think summary::before { content:"▸ "; } details.think[open] summary::before { content:"▾ "; }
+  details.think div { white-space:pre-wrap; margin-top:4px; max-height:240px; overflow-y:auto; }
+  .tools { display:flex; align-items:center; gap:2px; margin-top:6px; color:var(--dim); font-size:12px; }
+  .tools button { color:var(--dim); padding:5px 8px; font-size:13px; border-radius:10px; display:flex; gap:5px; align-items:center; }
+  .tools button svg { width:16px; height:16px; stroke:currentColor; fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+  .tools button.playing { color:var(--acc); }
+  .tools .meta { margin-left:auto; padding-right:4px; }
+  .note { align-self:center; color:var(--dim); font-size:12px; background:var(--panel); border:1px solid var(--line); border-radius:999px; padding:3px 10px; }
+
+  .empty { margin:auto; text-align:center; color:var(--dim); max-width:320px; }
+  .empty b { display:block; color:var(--text); font-size:20px; margin-bottom:6px; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; margin-top:14px; }
+  .chips button { border:1px solid var(--line); background:var(--panel); color:var(--text); font-size:14px; border-radius:999px; padding:7px 12px; }
+
+  footer { border-top:1px solid var(--line); background:var(--panel); padding:8px 8px calc(8px + env(safe-area-inset-bottom)); }
+  .box { background:var(--bg); border:1px solid var(--line); border-radius:22px; padding:6px; }
+  .box:focus-within { border-color:#6a4a30; }
+  #thumbs { display:flex; gap:8px; padding:4px 4px 6px; flex-wrap:wrap; }
+  #thumbs:empty { display:none; }
+  .thumb { position:relative; width:64px; height:64px; }
+  .thumb img { width:64px; height:64px; object-fit:cover; border-radius:12px; border:1px solid var(--line); }
+  .thumb button { position:absolute; top:-6px; right:-6px; width:22px; height:22px; padding:0; border-radius:50%; background:#000c; border:1px solid var(--line); font-size:13px; line-height:1; }
+  textarea { display:block; width:100%; resize:none; max-height:160px; min-height:40px; font:inherit; color:var(--text); background:transparent; border:0; padding:8px 10px 4px; }
+  textarea:focus { outline:none; }
+  .bar { display:flex; align-items:center; gap:4px; }
+  .bar .grow { flex:1; }
+  .pill { font-size:13px; color:var(--dim); border:1px solid var(--line); border-radius:999px; padding:5px 10px; }
+  .pill.on { color:var(--acc); border-color:#6a4a30; background:#2a1b10; }
+  #send { width:40px; height:40px; border-radius:50%; padding:0; display:grid; place-items:center; background:var(--acc); color:#1b120b; }
+  #send svg { width:20px; height:20px; stroke:currentColor; fill:none; stroke-width:2.2; stroke-linecap:round; stroke-linejoin:round; }
+  #send:disabled { background:var(--panel2); color:var(--dim); opacity:1; }
+
+  dialog { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:20px; width:min(92vw,420px); padding:18px; }
+  dialog::backdrop { background:rgba(0,0,0,.6); }
+  dialog h2 { margin:0 0 6px; font-size:18px; }
+  dialog p { color:var(--dim); font-size:14px; margin:0 0 12px; }
+  dialog label { display:block; font-size:14px; color:var(--dim); }
+  dialog input[type=url], dialog input[type=password], dialog select { width:100%; font:inherit; color:var(--text); background:var(--bg); border:1px solid var(--line); border-radius:12px; padding:10px 12px; margin:4px 0 12px; }
+  dialog .check { display:flex; align-items:center; gap:8px; color:var(--text); margin:0 0 12px; }
+  dialog input[type=checkbox] { accent-color:var(--acc); width:18px; height:18px; }
+  dialog input[type=range] { width:100%; accent-color:var(--acc); margin:4px 0 12px; }
+  dialog hr { border:0; border-top:1px solid var(--line); margin:4px 0 14px; }
+  dialog .row { display:flex; gap:8px; justify-content:flex-end; }
+  dialog .row button { border-color:var(--line); }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 2v5M12 17v5M2 12h5M17 12h5M4.9 4.9l3.5 3.5M15.6 15.6l3.5 3.5M4.9 19.1l3.5-3.5M15.6 8.4l3.5-3.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" fill="none"/></symbol>
+</svg>
+<header>
+  <div class="title">
+    <h1>Qwen4 · з ноута</h1>
+    <small><span class="dot" id="dot"></span><span id="status">…</span></small>
+  </div>
+  <button class="icon" id="voiceBtn" aria-label="Автоозвучка" title="Читати відповіді вголос">
+    <svg viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path class="wave" d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>
+  </button>
+  <button class="icon" id="clear" aria-label="Новий чат" title="Новий чат">
+    <svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+  </button>
+  <button class="icon" id="gear" aria-label="Налаштування" title="Налаштування">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+  </button>
+</header>
+<main id="log"></main>
+<footer>
+  <div class="box">
+    <div id="thumbs"></div>
+    <textarea id="input" rows="1" placeholder="Повідомлення або питання про фото…" enterkeyhint="send"></textarea>
+    <div class="bar">
+      <button class="icon" id="attach" aria-label="Додати фото" title="Додати фото">
+        <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="15" rx="3"/><circle cx="12" cy="12.5" r="3.5"/><path d="M8 5l1.5-2h5L16 5"/></svg>
+      </button>
+      <input type="file" id="file" accept="image/*" multiple hidden>
+      <button class="pill" id="think" aria-pressed="false" title="Модель спершу подумає (повільніше, розумніше)">Думати довше</button>
+      <span class="grow"></span>
+      <button id="send" aria-label="Надіслати" disabled>
+        <svg viewBox="0 0 24 24" id="sendIcon"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+      </button>
+    </div>
+  </div>
+</footer>
+
+<dialog id="setup">
+  <form method="dialog" id="setupForm">
+    <h2>Налаштування</h2>
+    <p>На ноуті запусти <b>qwen-remote-on.bat</b> — він покаже адресу й токен. Вони зберігаються лише в цьому телефоні.</p>
+    <label>Адреса тунелю<input id="url" type="url" inputmode="url" placeholder="https://….trycloudflare.com" autocomplete="off" required></label>
+    <label>Токен<input id="token" type="password" autocomplete="off" required></label>
+    <hr>
+    <label>Голос озвучки
+      <select id="voice"><option value="mykyta">Микита</option><option value="lada">Лада</option><option value="tetiana">Тетяна</option></select>
+    </label>
+    <label>Швидкість мовлення: <span id="speedVal"></span><input id="speed" type="range" min="0.8" max="1.4" step="0.05"></label>
+    <label class="check"><input type="checkbox" id="autoVoice"> Читати кожну відповідь уголос</label>
+    <div class="row"><button type="button" id="testVoice">Прослухати</button><span style="flex:1"></span><button type="button" id="cancel">Скасувати</button><button class="acc" type="submit">Зберегти</button></div>
+  </form>
+</dialog>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const LS = localStorage;
+const store = {
+  get url() { return LS.getItem("qwen_url") || ""; },
+  get token() { return LS.getItem("qwen_token") || ""; },
+  save(url, token) { LS.setItem("qwen_url", url.replace(/\/+$/, "")); LS.setItem("qwen_token", token.trim()); },
+  get voice() { return LS.getItem("qwen_voice") || "mykyta"; },
+  get speed() { return +(LS.getItem("qwen_speed") || 1.05); },
+  get autoVoice() { return LS.getItem("qwen_autovoice") === "1"; },
+  set autoVoice(v) { LS.setItem("qwen_autovoice", v ? "1" : "0"); },
+  get think() { return LS.getItem("qwen_think") === "1"; },
+  set think(v) { LS.setItem("qwen_think", v ? "1" : "0"); },
+};
+// Random id of this phone: the laptop serves up to 2 people and queues their requests by it.
+const CLIENT_ID = LS.getItem("qwen_client") || (() => { const id = crypto.randomUUID().replace(/-/g, "").slice(0, 16); LS.setItem("qwen_client", id); return id; })();
+const SYSTEM = "Ти Qwen, дружній помічник. Відповідай українською, коротко і по суті, якщо не просять інакше. Якщо тобі надіслали фото, уважно роздивись його і відповідай саме про нього.";
+const EMPTY = `<div class="empty" id="empty"><b>Привіт 👋</b>Відповідає Qwen4, яка працює в тебе на ноуті вдома. Можна надіслати фото — вона його роздивиться.
+  <div class="chips"><button data-q="Що ти вмієш?">Що ти вмієш?</button><button data-q="Порадь, що подивитись увечері">Що подивитись?</button><button data-photo="1">📷 Спитати про фото</button></div></div>`;
+
+let chat = JSON.parse(sessionStorage.getItem("qwen_history") || "[]");   // {role, content: string, images?: [dataURL]}
+let busy = null;
+let pending = [];   // photos picked for the next message (data URLs)
+
+// ---------- rendering ----------
+function esc(s) { return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+function inline(s) {
+  return esc(s).replace(/`([^`\n]+)`/g, "<code>$1</code>").replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<i>$2</i>");
+}
+function renderText(t) {
+  const out = []; let list = null;
+  const close = () => { if (list) { out.push(`</${list}>`); list = null; } };
+  for (const para of t.split(/\n{2,}/)) {
+    const lines = para.split("\n");
+    for (const ln of lines) {
+      let m;
+      if ((m = ln.match(/^\s*#{1,6}\s+(.*)/))) { close(); out.push(`<h3>${inline(m[1])}</h3>`); }
+      else if ((m = ln.match(/^\s*[-*•]\s+(.*)/))) { if (list !== "ul") { close(); out.push("<ul>"); list = "ul"; } out.push(`<li>${inline(m[1])}</li>`); }
+      else if ((m = ln.match(/^\s*\d+[.)]\s+(.*)/))) { if (list !== "ol") { close(); out.push("<ol>"); list = "ol"; } out.push(`<li>${inline(m[1])}</li>`); }
+      else if (ln.trim()) { close(); out.push(`<p>${inline(ln)}</p>`); }
+    }
+    close();
+  }
+  return out.join("");
+}
+function render(text) {
+  const parts = text.split(/```(\w*)\n?([\s\S]*?)(?:```|$)/g);
+  let html = "";
+  for (let i = 0; i < parts.length; i += 3) {
+    html += renderText(parts[i]);
+    if (i + 2 < parts.length) html += `<pre><button class="copycode" type="button">копія</button><code>${esc(parts[i + 2])}</code></pre>`;
+  }
+  return html;
+}
+const scrollDown = () => { const l = $("log"); if (l.scrollHeight - l.scrollTop - l.clientHeight < 220) l.scrollTop = l.scrollHeight; };
+
+function userBubble(m) {
+  $("empty")?.remove();
+  const d = document.createElement("div");
+  d.className = "msg me";
+  if (m.images?.length) {
+    const p = document.createElement("div"); p.className = "pics";
+    for (const src of m.images) { const im = new Image(); im.src = src; im.alt = "фото"; p.appendChild(im); }
+    d.appendChild(p);
+  } else if (m.hadImages) {
+    const p = document.createElement("div"); p.className = "pics"; p.textContent = "📷 фото"; d.appendChild(p);
+  }
+  d.appendChild(document.createTextNode(m.content));
+  $("log").appendChild(d);
+  $("log").scrollTop = $("log").scrollHeight;
+}
+
+// An answer bubble: status line, collapsible thoughts, body, tools (voice / copy / time).
+function aiBubble() {
+  $("empty")?.remove();
+  const d = document.createElement("div");
+  d.className = "msg ai";
+  d.innerHTML = `<div class="status" hidden><svg class="spark"><use href="#i-spark"/></svg><span class="word"></span><span class="secs"></span></div>
+    <details class="think" hidden><summary>Думки</summary><div></div></details><div class="body"></div><div class="tools" hidden></div>`;
+  $("log").appendChild(d);
+  scrollDown();
+  return d;
+}
+
+// Status words, a bit like Claude's: they change every few seconds while the phase lasts.
+const WORDS = {
+  queue: (n) => [n > 1 ? `У черзі · перед тобою ${n}` : "У черзі · ти наступний"],
+  waking: () => ["Прокидаю модель на ноуті", "Завантажую Qwen у пам'ять"],
+  photo: () => ["Дивлюсь фото", "Роздивляюсь деталі", "Розбираюсь, що на фото"],
+  think: () => ["Думаю", "Кристалізую думку", "Міркую", "Зважую варіанти", "Складаю пазл"],
+  write: () => ["Пишу"],
+  compact: () => ["Стискаю стару розмову"],
+  voice: () => ["Озвучую"],
+  voiceQueue: () => ["Чекаю черги на озвучку"],
+  connect: () => ["Підключаюсь до ноута"],
+};
+class Status {
+  constructor(el) { this.el = el; this.word = el.querySelector(".word"); this.secs = el.querySelector(".secs"); this.t0 = performance.now(); this.phase = ""; this.extra = ""; this.timer = setInterval(() => this.tick(), 500); }
+  set(phase, arg, extra = "") {
+    if (phase !== this.phase || JSON.stringify(arg) !== JSON.stringify(this.arg)) { this.phase = phase; this.arg = arg; this.phaseT = performance.now(); }
+    this.extra = extra; this.el.hidden = false; this.tick();
+  }
+  tick() {
+    if (!this.phase) return;
+    const list = WORDS[this.phase](this.arg);
+    const i = Math.floor((performance.now() - this.phaseT) / 3200) % list.length;
+    this.word.textContent = list[i] + "…" + (this.extra ? " " + this.extra : "");
+    const s = Math.floor((performance.now() - this.t0) / 1000);
+    this.secs.textContent = s >= 2 ? s + " с" : "";
+  }
+  stop() { clearInterval(this.timer); this.el.hidden = true; this.phase = ""; }
+}
+
+function addTools(box, text, secs, ctxPct) {
+  const t = box.querySelector(".tools");
+  t.hidden = false;
+  t.innerHTML = `<button type="button" class="say"><svg viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg><span>Озвучити</span></button>
+    <button type="button" class="copy"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg><span>Копія</span></button>
+    <span class="meta">${secs ? secs.toFixed(1) + " с" : ""}${ctxPct ? " · " + ctxPct + "% контексту" : ""}</span>`;
+  t.querySelector(".say").onclick = (e) => speak(text, e.currentTarget, box);
+  t.querySelector(".copy").onclick = (e) => { navigator.clipboard?.writeText(text); e.currentTarget.querySelector("span").textContent = "Скопійовано"; };
+}
+
+function redraw() {
+  $("log").innerHTML = chat.length ? "" : EMPTY;
+  for (const m of chat) {
+    if (m.role === "user") userBubble(m);
+    else { const b = aiBubble(); b.querySelector(".body").innerHTML = render(m.content); addTools(b, m.content); }
+  }
+  bindChips();
+}
+function note(text) { const d = document.createElement("div"); d.className = "note"; d.textContent = text; $("log").appendChild(d); scrollDown(); }
+function setDot(state, text) { $("dot").className = "dot " + state; $("status").textContent = text || ""; }
+
+async function ping() {
+  if (!store.url) return setDot("", "не налаштовано");
+  try {
+    const r = await fetch(store.url + "/health", { headers: hdrs() });
+    if (r.status === 401) return setDot("bad", "неправильний токен");
+    const j = await r.json();
+    const q = j.queue && (j.queue.busy || j.queue.waiting) ? ` · зайнято (${(j.queue.busy ? 1 : 0) + j.queue.waiting})` : "";
+    setDot(j.model === "up" ? "ok" : "sleep", (j.model === "up" ? "ноут онлайн" : "модель спить, прокинеться на запит") + q);
+    ttsOn = !!j.tts;
+  } catch { setDot("bad", "ноут недоступний"); }
+}
+const hdrs = (json) => Object.assign({ Authorization: "Bearer " + store.token, "X-Client-Id": CLIENT_ID }, json ? { "Content-Type": "application/json" } : {});
+
+// ---------- photos ----------
+function shrink(file, max = 1024) {
+  return new Promise((ok, fail) => {
+    const url = URL.createObjectURL(file);
+    const im = new Image();
+    im.onload = () => {
+      // big photos shrink to 1024 px; tiny ones grow to 448 px, or the model sees too few image tokens and guesses
+      const side = Math.max(im.width, im.height);
+      const k = side < 448 ? 448 / side : Math.min(1, max / side);
+      const c = document.createElement("canvas");
+      c.width = Math.round(im.width * k); c.height = Math.round(im.height * k);
+      c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      ok(c.toDataURL("image/jpeg", 0.82));
+    };
+    im.onerror = () => { URL.revokeObjectURL(url); fail(new Error("не вдалось відкрити фото")); };
+    im.src = url;
+  });
+}
+function drawThumbs() {
+  $("thumbs").innerHTML = "";
+  pending.forEach((src, i) => {
+    const d = document.createElement("div"); d.className = "thumb";
+    d.innerHTML = `<img alt="фото"><button type="button" aria-label="Прибрати">✕</button>`;
+    d.querySelector("img").src = src;
+    d.querySelector("button").onclick = () => { pending.splice(i, 1); drawThumbs(); };
+    $("thumbs").appendChild(d);
+  });
+  updateSend();
+}
+$("attach").onclick = () => $("file").click();
+$("file").onchange = async () => {
+  for (const f of [...$("file").files].slice(0, 3 - pending.length)) {
+    try { pending.push(await shrink(f)); } catch (e) { note(e.message); }
+  }
+  $("file").value = "";
+  drawThumbs();
+};
+
+// ---------- context: the server holds 16K tokens; older turns fold into a summary at ~70% ----------
+const CTX = 16384, COMPACT_AT = 0.7 * CTX, KEEP_TURNS = 4, IMG_TOKENS = 1100, KEEP_IMAGES = 2, IMG_RECENT = 3;
+let summary = sessionStorage.getItem("qwen_summary") || "";
+let ctxStart = +(sessionStorage.getItem("qwen_ctx_start") || 0);
+let lastPrompt = 0;
+function systemMsg() { return { role: "system", content: SYSTEM + (summary ? "\n\nКороткий зміст попередньої розмови:\n" + summary : "") }; }
+// Photos go to the model with their own message and one follow-up question (the laptop re-reads a photo, ~20 s,
+// every time it is sent); after that the model's own description in the history stands in for it ("[фото]").
+function toApi(msgs) {
+  let imgLeft = KEEP_IMAGES;
+  const out = [];
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i];
+    if (m.role === "user" && m.images?.length && imgLeft > 0 && i >= msgs.length - IMG_RECENT) {
+      imgLeft--;
+      out.unshift({ role: "user", content: [...m.images.map((u) => ({ type: "image_url", image_url: { url: u } })), { type: "text", text: m.content || "Що на фото?" }] });
+    } else {
+      const photo = m.images?.length || m.hadImages ? "[фото] " : "";
+      out.unshift({ role: m.role, content: photo + m.content });
+    }
+  }
+  return out;
+}
+function contextMsgs() { return [systemMsg(), ...toApi(chat.slice(ctxStart))]; }
+const est = (msgs) => Math.ceil(msgs.reduce((n, m) => n + (typeof m.content === "string" ? m.content.length : m.content.reduce((k, p) => k + (p.type === "text" ? p.text.length : IMG_TOKENS * 3.5), 0)) + 8, 0) / 3.5);
+function saveState() {
+  const put = () => {
+    sessionStorage.setItem("qwen_history", JSON.stringify(chat));
+    sessionStorage.setItem("qwen_summary", summary);
+    sessionStorage.setItem("qwen_ctx_start", String(ctxStart));
+  };
+  try { put(); } catch {
+    // Storage full (photos are big): keep only the newest photos in the saved history.
+    let seen = 0;
+    for (let i = chat.length - 1; i >= 0; i--) if (chat[i].images?.length && ++seen > KEEP_IMAGES) { chat[i].hadImages = true; delete chat[i].images; }
+    try { put(); } catch {}
+  }
+}
+
+async function api(body, signal) {
+  const r = await fetch(store.url + "/v1/chat/completions", { method: "POST", signal, headers: hdrs(true), body: JSON.stringify(body) });
+  if (!r.ok) {
+    const raw = await r.text();
+    let msg = r.status + " " + raw.slice(0, 200);
+    try { const j = JSON.parse(raw); msg = j.error?.message || j.error || msg; } catch {}
+    throw mkErr(typeof msg === "string" ? msg : JSON.stringify(msg));
+  }
+  return r;
+}
+function mkErr(message) { const e = new Error(message); e.overflow = /context|exceed|n_ctx|too long|too many tokens/i.test(message); return e; }
+
+async function compact(signal) {
+  const cut = chat.length - KEEP_TURNS;
+  if (cut <= ctxStart) return false;
+  const old = chat.slice(ctxStart, cut).map((m) => (m.role === "user" ? "Користувач: " : "Асистент: ") + (m.images?.length || m.hadImages ? "[надіслав фото] " : "") + m.content).join("\n\n");
+  const r = await api({
+    messages: [
+      { role: "system", content: "Ти стискаєш розмову. Пиши українською, коротко, але зберігай факти, імена, числа, домовленості, що було на фото, незавершені питання і що користувач хоче. Не більше 250 слів." },
+      { role: "user", content: (summary ? "Попередній зміст:\n" + summary + "\n\n" : "") + "Нова частина розмови:\n" + old.slice(-40000) + "\n\nНапиши оновлений короткий зміст усієї розмови." },
+    ],
+    stream: false, max_tokens: 600, chat_template_kwargs: { enable_thinking: false },
+  }, signal);
+  const j = await r.json();
+  const text = (j.choices?.[0]?.message?.content || "").trim();
+  if (!text) return false;
+  summary = text; ctxStart = cut; saveState();
+  note("стару частину розмови згорнуто в короткий зміст");
+  return true;
+}
+
+// ---------- sending ----------
+function updateSend() {
+  $("send").disabled = !busy && !$("input").value.trim() && !pending.length;
+  $("sendIcon").innerHTML = busy ? '<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/>' : '<path d="M12 19V5M5 12l7-7 7 7"/>';
+  $("send").setAttribute("aria-label", busy ? "Зупинити" : "Надіслати");
+}
+
+async function send(preset) {
+  const text = (preset ?? $("input").value).trim();
+  if ((!text && !pending.length) || busy) return;
+  if (!store.url || !store.token) return openSetup();
+  unlockAudio();
+  stopAudio();
+  const msg = { role: "user", content: text };
+  if (pending.length) msg.images = pending;
+  pending = []; drawThumbs();
+  $("input").value = ""; autosize();
+  chat.push(msg);
+  userBubble(msg);
+  busy = new AbortController(); updateSend();
+  const ctl = busy;
+  const box = aiBubble();
+  const st = new Status(box.querySelector(".status"));
+  const body = box.querySelector(".body"), think = box.querySelector(".think"), thinkText = think.querySelector("div");
+  let answer = "", thought = "", tThink0 = 0, tThink = 0;
+  const sentImage = !!msg.images;
+  let timer = null, timedOut = false;
+  // Watchdog: 4 min for the first byte (queue + model waking up), then 90 s of silence at most.
+  const arm = (ms) => { clearTimeout(timer); timer = setTimeout(() => { timedOut = true; ctl.abort(); }, ms); };
+  const t0 = performance.now();
+  try {
+    arm(240000);
+    st.set("connect");
+    if (Math.max(lastPrompt, est(contextMsgs())) > COMPACT_AT) { st.set("compact"); await compact(ctl.signal); lastPrompt = 0; }
+    let r;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        r = await api({
+          messages: contextMsgs(), stream: true, stream_options: { include_usage: true }, max_tokens: 2048,
+          chat_template_kwargs: { enable_thinking: store.think },
+        }, ctl.signal);
+        // read the stream; an SSE error from the laptop (e.g. context overflow) throws here
+        await readStream(r, ctl, arm, (ev) => {
+          if (ev.skynet) {
+            const s = ev.skynet;
+            if (s.state === "queue") st.set("queue", s.ahead);
+            else if (s.state === "waking") { st.set("waking"); arm(240000); }
+            else if (s.state === "started") st.set(sentImage || s.image ? "photo" : "think");
+            return;
+          }
+          if (ev.error) throw mkErr(ev.error.message || String(ev.error));
+          if (ev.prompt_progress && !answer && !thought) {
+            const p = ev.prompt_progress, todo = (p.total || 0) - (p.cache || 0);
+            if (todo > 64 && p.processed - p.cache > 0.1 * todo) st.set(sentImage ? "photo" : "think", undefined, Math.min(99, Math.round(((p.processed || 0) - (p.cache || 0)) / todo * 100)) + "%");
+          }
+          if (ev.usage?.prompt_tokens) lastPrompt = ev.usage.prompt_tokens + (ev.usage.completion_tokens || 0);
+          const d = ev.choices?.[0]?.delta || {};
+          if (d.reasoning_content) {
+            if (!thought) tThink0 = performance.now();
+            thought += d.reasoning_content;
+            think.hidden = false; thinkText.textContent = thought;
+            think.querySelector("summary").textContent = "Думки";
+            st.set("think");
+          }
+          if (d.content) {
+            if (thought && !tThink) { tThink = (performance.now() - tThink0) / 1000; think.querySelector("summary").textContent = `Думки · ${tThink.toFixed(0)} с`; think.open = false; }
+            answer += d.content;
+            body.innerHTML = render(answer);
+            st.set("write");
+          }
+          scrollDown();
+        });
+        break;
+      } catch (e) {
+        if (!e.overflow || attempt > 0 || answer) throw e;
+        st.set("compact");
+        await compact(ctl.signal);   // does not fit: fold history and try once more
+      }
+    }
+    st.stop();
+    if (!answer.trim()) throw new Error("порожня відповідь");
+    setDot("ok", "ноут онлайн");
+    chat.push({ role: "assistant", content: answer });
+    addTools(box, answer, (performance.now() - t0) / 1000, lastPrompt ? Math.round(lastPrompt / CTX * 100) : 0);
+    if (store.autoVoice && ttsOn) speak(answer, box.querySelector(".say"), box);
+  } catch (e) {
+    st.stop();
+    if (e.name === "AbortError" && !timedOut) {
+      if (answer) { chat.push({ role: "assistant", content: answer + " [зупинено]" }); addTools(box, answer); }
+      else chat.pop();
+      note("зупинено");
+    } else {
+      const m = timedOut ? "ноут не відповідає (час вийшов). Спробуй ще раз." : (e.message || String(e));
+      box.classList.add("err");
+      body.textContent = "Помилка: " + m + (/Failed to fetch|NetworkError|Load failed/.test(m) ? " — ноут вимкнений або тунель змінив адресу (⚙)" : "");
+      if (answer) chat.push({ role: "assistant", content: answer }); else chat.pop();
+      setDot("bad", "помилка");
+    }
+  } finally {
+    clearTimeout(timer);
+    busy = null; updateSend();
+    saveState();
+  }
+}
+
+async function readStream(r, ctl, arm, onEvent) {
+  const reader = r.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    arm(90000);
+    buf += dec.decode(value, { stream: true });
+    const lines = buf.split("\n");
+    buf = lines.pop();
+    for (const line of lines) {
+      if (!line.startsWith("data:")) continue;
+      const data = line.slice(5).trim();
+      if (!data || data === "[DONE]") continue;
+      let ev; try { ev = JSON.parse(data); } catch { continue; }
+      onEvent(ev);
+    }
+  }
+}
+
+// ---------- voice (Piper on the laptop's CPU, in the same queue as Qwen) ----------
+let ttsOn = true;
+const player = new Audio();
+let playingBtn = null, voiceCtl = null;
+const SILENT = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=";
+let unlocked = false;
+function unlockAudio() { if (unlocked) return; unlocked = true; player.src = SILENT; player.play().catch(() => {}); }
+function stopAudio() {
+  voiceCtl?.abort(); voiceCtl = null;
+  player.pause();
+  if (playingBtn) { playingBtn.classList.remove("playing"); playingBtn.querySelector("span").textContent = "Озвучити"; playingBtn = null; }
+}
+player.onended = () => stopAudio();
+async function speak(text, btn, box) {
+  unlockAudio();
+  if (playingBtn === btn) return stopAudio();
+  stopAudio();
+  playingBtn = btn; btn?.classList.add("playing");
+  const label = btn?.querySelector("span");
+  if (label) label.textContent = "Готую…";
+  const st = new Status(box.querySelector(".status"));
+  st.set("voice");
+  voiceCtl = new AbortController();
+  const ctl = voiceCtl;
+  try {
+    const r = await fetch(store.url + "/v1/audio/speech", {
+      method: "POST", signal: ctl.signal, headers: hdrs(true),
+      body: JSON.stringify({ input: text, voice: store.voice, speed: store.speed }),
+    });
+    if (!r.ok) { let m = r.status + ""; try { m = (await r.json()).error || m; } catch {} throw new Error(m); }
+    const blob = await r.blob();
+    if (ctl.signal.aborted) return;
+    st.stop();
+    if (player.src.startsWith("blob:")) URL.revokeObjectURL(player.src);
+    player.src = URL.createObjectURL(blob);
+    if (label) label.textContent = "Стоп";
+    await player.play();
+  } catch (e) {
+    st.stop();
+    if (e.name !== "AbortError") { note("озвучка: " + (e.message || e)); stopAudio(); }
+  }
+}
+
+// ---------- UI wiring ----------
+function autosize() { const t = $("input"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 160) + "px"; updateSend(); }
+function bindChips() {
+  document.querySelectorAll(".chips button").forEach((b) => b.onclick = () => b.dataset.photo ? $("file").click() : send(b.dataset.q));
+}
+function paintToggles() {
+  $("voiceBtn").classList.toggle("on", store.autoVoice);
+  $("voiceBtn").title = store.autoVoice ? "Автоозвучка увімкнена" : "Автоозвучка вимкнена";
+  $("think").classList.toggle("on", store.think); $("think").setAttribute("aria-pressed", store.think);
+}
+function openSetup() {
+  $("url").value = store.url; $("token").value = store.token;
+  $("voice").value = store.voice; $("speed").value = store.speed; $("speedVal").textContent = store.speed.toFixed(2) + "×";
+  $("autoVoice").checked = store.autoVoice;
+  $("setup").showModal();
+}
+$("input").addEventListener("input", autosize);
+$("input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !matchMedia("(pointer:coarse)").matches) { e.preventDefault(); send(); } });
+$("input").addEventListener("paste", async (e) => {
+  const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+  for (const f of files.slice(0, 3 - pending.length)) pending.push(await shrink(f));
+  if (files.length) drawThumbs();
+});
+$("send").addEventListener("click", () => busy ? busy.abort() : send());
+$("think").addEventListener("click", () => { store.think = !store.think; paintToggles(); });
+$("voiceBtn").addEventListener("click", () => { unlockAudio(); store.autoVoice = !store.autoVoice; paintToggles(); if (!store.autoVoice) stopAudio(); });
+$("clear").addEventListener("click", () => { if (busy) busy.abort(); stopAudio(); chat = []; summary = ""; ctxStart = 0; lastPrompt = 0; pending = []; drawThumbs(); saveState(); redraw(); });
+$("gear").addEventListener("click", openSetup);
+$("cancel").addEventListener("click", () => $("setup").close());
+$("speed").addEventListener("input", () => $("speedVal").textContent = (+$("speed").value).toFixed(2) + "×");
+$("testVoice").addEventListener("click", () => {
+  LS.setItem("qwen_voice", $("voice").value); LS.setItem("qwen_speed", $("speed").value);
+  const box = aiBubble(); const t = "Привіт! Ось так звучить мій голос."; box.querySelector(".body").innerHTML = render(t); addTools(box, t);
+  speak(t, box.querySelector(".say"), box);
+});
+$("setupForm").addEventListener("submit", () => {
+  store.save($("url").value.trim(), $("token").value);
+  LS.setItem("qwen_voice", $("voice").value); LS.setItem("qwen_speed", $("speed").value);
+  store.autoVoice = $("autoVoice").checked; paintToggles(); ping();
+});
+$("log").addEventListener("click", (e) => {
+  const b = e.target.closest(".copycode"); if (!b) return;
+  navigator.clipboard?.writeText(b.parentElement.querySelector("code").textContent); b.textContent = "є";
+});
+
+// One-tap setup: qwen-remote-on.bat can print a link with #url=…&token=… ; it is read once and removed from the address bar.
+if (location.hash.length > 1) {
+  const p = new URLSearchParams(location.hash.slice(1));
+  if (p.get("url") && p.get("token")) store.save(p.get("url"), p.get("token"));
+  window.history.replaceState(null, "", location.pathname);
+}
+paintToggles();
+redraw();
+updateSend();
+if (!store.url) openSetup(); else { ping(); setInterval(() => { if (!busy) ping(); }, 30000); }
+</script>
+</body>
+</html>

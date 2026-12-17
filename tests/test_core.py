@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import tempfile
 
@@ -467,3 +468,124 @@ async def test_web_search_falls_back_to_duckduckgo(monkeypatch):
     ctx = base.Context(cfg={"perplexity_key": "", "gemini_key": ""})
     out = await web.web_search("курс долара", ctx)
     assert "41,50" in out and "minfin.com.ua" in out
+
+
+async def test_local_qwen_provider_thinking_off_and_autostart(monkeypatch):
+    import httpx
+
+    assert llm.split_model("local/qwen4-35b") == ("local", "qwen4-35b")
+    sse = 'data: {"choices":[{"delta":{"content":"Привіт"}}]}\ndata: [DONE]\n'
+    seen = {}
+
+    def handler(request):
+        seen["auth"] = request.headers.get("authorization")
+        seen["body"] = json.loads(request.read())
+        return httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    state = {"up": False, "started": 0}
+
+    async def fake_up(base, timeout=3):
+        return state["up"]
+
+    async def fake_start(base, script, wait=180):
+        state["started"] += 1
+        state["up"] = True
+        return True
+
+    monkeypatch.setattr(llm, "local_up", fake_up)
+    monkeypatch.setattr(llm, "start_local", fake_start)
+    m = llm.Router({"local_key": "", "local_base": "http://127.0.0.1:8080/v1", "local_start": "x.bat",
+                    "local_timeout": 300})._for("local")
+    evs = [e async for e in m.stream("qwen4-35b", "minimal", "sys", [{"role": "user", "text": "привіт"}], [])]
+    assert evs[0]["type"] == "retry" and state["started"] == 1
+    assert evs[-1]["turn"].text == "Привіт" and evs[-1]["turn"].model == "local/qwen4-35b"
+    assert seen["auth"] is None and seen["body"]["chat_template_kwargs"] == {"enable_thinking": False}
+    evs = [e async for e in m.stream("qwen4-35b", "high", "sys", [{"role": "user", "text": "складне"}], [])]
+    assert state["started"] == 1 and seen["body"]["chat_template_kwargs"] == {"enable_thinking": True}
+
+
+def test_local_key_is_read_from_file(tmp_path, monkeypatch):
+    from skynet import config
+
+    f = tmp_path / "key.txt"
+    f.write_text("# llama-server key\nsecret123\n", "utf-8")
+    monkeypatch.setenv("SKYNET_HOME", str(tmp_path))
+    config.save({"local_key_file": str(f)})
+    cfg = config.load()
+    assert cfg["local_key"] == "secret123" and config.public(cfg)["local_key"] == "…t123"
+
+
+def _long_history(turns: int = 40) -> list:
+    h = []
+    for i in range(turns):
+        h.append({"role": "user", "text": f"Задача {i}: " + "деталі " * 60})
+        h.append({"role": "assistant", "text": "", "calls": [{"id": f"c{i}", "name": "open_app", "args": {"name": f"app{i}"}}]})
+        h.append({"role": "tool", "results": [{"id": f"c{i}", "name": "open_app", "output": "відкрито " + "x" * 400}]})
+        h.append({"role": "assistant", "text": f"Готово {i}. " + "пояснення " * 40, "calls": []})
+    return h
+
+
+def _pairs_intact(h: list) -> bool:
+    for i, m in enumerate(h):
+        if m["role"] == "tool":
+            prev = h[i - 1] if i else None
+            if not prev or prev["role"] != "assistant" or {c["id"] for c in prev["calls"]} != {r["id"] for r in m["results"]}:
+                return False
+    return True
+
+
+async def test_compaction_keeps_long_chat_under_limit_and_tool_pairs_whole():
+    class FakeApi:
+        def __init__(self):
+            self.prompts = []
+
+        async def stream(self, model, thinking, system, history, tools):
+            self.prompts.append(history[0]["text"])
+            yield {"type": "done", "turn": llm.Turn(text="Людина відкривала програми app0…app35, все вдалося.")}
+
+    h = _long_history()
+    system, tools = "sys " * 200, [base.REGISTRY["open_app"].schema()]
+    limit = int(llm.LOCAL_CTX * llm.COMPACT_SHARE)
+    assert llm.estimate_tokens(system, h, tools) > limit
+    api = FakeApi()
+    new = await llm.compact_history(api, "qwen4-35b", system, h, tools, limit)
+    assert new is not None and llm.estimate_tokens(system, new, tools) <= limit
+    assert "Короткий зміст" in new[0]["text"] and "app35" in new[0]["text"]
+    assert _pairs_intact(new) and new[-1] == h[-1]
+    assert "Задача 0" in api.prompts[0]  # the oldest turns went into the summary
+    # a short chat is left alone
+    assert await llm.compact_history(api, "qwen4-35b", system, h[-4:], tools, limit) is None
+
+
+async def test_compaction_keeps_the_task_when_one_task_has_many_steps():
+    h = [{"role": "user", "text": "Знайди всі звіти й зведи їх у таблицю"}]
+    for i in range(60):
+        h.append({"role": "assistant", "text": "", "calls": [{"id": f"s{i}", "name": "open_app", "args": {"name": f"f{i}"}}]})
+        h.append({"role": "tool", "results": [{"id": f"s{i}", "name": "open_app", "output": "y" * 900}]})
+    plan = llm.plan_compaction("sys", h, [], 4000)
+    assert plan is not None
+    old, task, recent = plan
+    assert task == [h[0]] and recent[-1] == h[-1] and old and old[0]["role"] == "assistant"
+    assert _pairs_intact(recent)
+
+
+async def test_local_overflow_error_is_marked(monkeypatch):
+    import httpx
+
+    def handler(request):
+        return httpx.Response(400, json={"error": {"message": "the request exceeds the available context size"}})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+
+    async def up(base, timeout=3):
+        return True
+
+    monkeypatch.setattr(llm, "local_up", up)
+    m = llm.OpenAICompat("local", "", "http://127.0.0.1:8080/v1", 30)
+    with pytest.raises(llm.ModelError) as e:
+        async for _ in m.stream("qwen4-35b", None, "sys", [{"role": "user", "text": "hi"}], []):
+            pass
+    assert llm.CONTEXT_OVERFLOW in str(e.value)
